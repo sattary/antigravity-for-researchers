@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +14,6 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_CORE = REPO_ROOT / "plugins" / "research-core"
-WOLFRAM_OVERLEAF = REPO_ROOT / "plugins" / "wolfram-overleaf"
 
 
 def run_hook(
@@ -44,31 +44,33 @@ class PluginSchemaTests(unittest.TestCase):
     """Validate plugin.json, hooks.json, SKILL.md frontmatter, and rule caps."""
 
     def test_plugin_manifests_and_hooks_schema(self) -> None:
-        for plugin_dir in (RESEARCH_CORE, WOLFRAM_OVERLEAF):
-            manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
-            self.assertIn("name", manifest)
+        self.assertFalse((REPO_ROOT / "plugins" / "wolfram-overleaf").exists())
+        self.assertTrue((RESEARCH_CORE / "skills" / "overleaf-sync" / "SKILL.md").is_file())
 
-            hooks_cfg = json.loads((plugin_dir / "hooks.json").read_text(encoding="utf-8"))
-            self.assertIsInstance(hooks_cfg, dict)
+        manifest = json.loads((RESEARCH_CORE / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest.get("name"), "research-core")
 
-            for hook_name, spec in hooks_cfg.items():
-                self.assertIsInstance(spec, dict, hook_name)
-                for event in ("PreToolUse", "PostToolUse"):
-                    if event not in spec:
-                        continue
-                    for group in spec[event]:
-                        self.assertIn("matcher", group, f"{hook_name}.{event}")
-                        self.assertIsInstance(group["hooks"], list, f"{hook_name}.{event}")
-                        self._assert_handlers_exist(plugin_dir, group["hooks"])
+        hooks_cfg = json.loads((RESEARCH_CORE / "hooks.json").read_text(encoding="utf-8"))
+        self.assertIsInstance(hooks_cfg, dict)
 
-                for event in ("SessionStart", "PreInvocation", "PostInvocation", "Stop"):
-                    if event not in spec:
-                        continue
-                    self.assertIsInstance(spec[event], list, f"{hook_name}.{event}")
-                    for handler in spec[event]:
-                        self.assertNotIn("matcher", handler, f"{hook_name}.{event} must be flat")
-                        self.assertIn("command", handler, f"{hook_name}.{event}")
-                    self._assert_handlers_exist(plugin_dir, spec[event])
+        for hook_name, spec in hooks_cfg.items():
+            self.assertIsInstance(spec, dict, hook_name)
+            for event in ("PreToolUse", "PostToolUse"):
+                if event not in spec:
+                    continue
+                for group in spec[event]:
+                    self.assertIn("matcher", group, f"{hook_name}.{event}")
+                    self.assertIsInstance(group["hooks"], list, f"{hook_name}.{event}")
+                    self._assert_handlers_exist(RESEARCH_CORE, group["hooks"])
+
+            for event in ("SessionStart", "PreInvocation", "PostInvocation", "Stop"):
+                if event not in spec:
+                    continue
+                self.assertIsInstance(spec[event], list, f"{hook_name}.{event}")
+                for handler in spec[event]:
+                    self.assertNotIn("matcher", handler, f"{hook_name}.{event} must be flat")
+                    self.assertIn("command", handler, f"{hook_name}.{event}")
+                self._assert_handlers_exist(RESEARCH_CORE, spec[event])
 
     def _assert_handlers_exist(self, plugin_dir: Path, handlers: list[dict[str, Any]]) -> None:
         for handler in handlers:
@@ -79,8 +81,8 @@ class PluginSchemaTests(unittest.TestCase):
                 self.assertTrue((plugin_dir / rel).is_file(), f"Missing hook script: {rel}")
 
     def test_all_skills_have_valid_frontmatter(self) -> None:
-        skill_files = sorted((REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md"))
-        self.assertGreaterEqual(len(skill_files), 18)
+        skill_files = sorted((RESEARCH_CORE / "skills").glob("*/SKILL.md"))
+        self.assertEqual(len(skill_files), 15)
         for skill_md in skill_files:
             lines = skill_md.read_text(encoding="utf-8").splitlines()
             self.assertGreaterEqual(len(lines), 4, str(skill_md))
@@ -91,9 +93,9 @@ class PluginSchemaTests(unittest.TestCase):
             self.assertRegex(header, r"(?m)^name:\s*\S+", str(skill_md))
             self.assertRegex(header, r"(?m)^description:\s*\S+", str(skill_md))
 
-    def test_starter_agents_md_under_antigravity_cap(self) -> None:
-        size = (REPO_ROOT / "starter" / "AGENTS.md").stat().st_size
-        self.assertLess(size, 24000)
+    def test_starter_agents_and_bugs_under_caps(self) -> None:
+        self.assertLess((REPO_ROOT / "starter" / "AGENTS.md").stat().st_size, 24000)
+        self.assertLess((REPO_ROOT / "starter" / "BUGS.md").stat().st_size, 4000)
 
 
 class SafetyGuardTests(unittest.TestCase):
@@ -106,6 +108,8 @@ class SafetyGuardTests(unittest.TestCase):
                 "ls -la",
                 "git status -sb",
                 "git add .agents/plugins.json",
+                'git commit -m "remove old rm wrapper"',
+                'echo "do not use rm -rf"',
                 "python3 -m unittest",
             ]
             for cmd in safe_cmds:
@@ -119,9 +123,12 @@ class SafetyGuardTests(unittest.TestCase):
 
             risky_cmds = [
                 "rm -rf build/",
+                "/bin/rm -rf /tmp/foo",
+                "mv workbook.tex workbook.tex.bak",
                 "git reset --hard HEAD",
                 "git push --force origin main",
                 "git add .",
+                "git add -- .",
                 "git add -A && git commit -m test",
             ]
             for cmd in risky_cmds:
@@ -163,8 +170,8 @@ class SafetyGuardTests(unittest.TestCase):
             self.assertEqual(out, {})
 
 
-class PipelineGuardTests(unittest.TestCase):
-    """Verify two-stage PostToolUse -> PreInvocation pipeline-guard."""
+class PipelineGuardAndCoverageTests(unittest.TestCase):
+    """Verify two-stage pipeline-guard and .agents/pipeline-map.tsv coverage."""
 
     def test_record_and_consume_cycle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,7 +180,9 @@ class PipelineGuardTests(unittest.TestCase):
             ws.mkdir()
             art.mkdir()
 
-            # Quiet before any Pipeline/*.md exists.
+            # Quiet when Pipeline/ contains only starter Pipeline/README.md.
+            (ws / "Pipeline").mkdir()
+            (ws / "Pipeline" / "README.md").write_text("# Pipeline\n", encoding="utf-8")
             rc, out, _ = run_hook(
                 ["python3", "./hooks/pipeline-guard.py", "--record"],
                 {
@@ -191,8 +200,7 @@ class PipelineGuardTests(unittest.TestCase):
             )
             self.assertEqual((rc, out), (0, {}))
 
-            # Editing a Pipeline doc queues apply-pipeline nudge.
-            (ws / "Pipeline").mkdir()
+            # Editing a real Pipeline doc queues apply-pipeline nudge.
             (ws / "Pipeline" / "engine.md").write_text("# engine\n", encoding="utf-8")
             rc, out, _ = run_hook(
                 ["python3", "./hooks/pipeline-guard.py", "--record"],
@@ -240,6 +248,32 @@ class PipelineGuardTests(unittest.TestCase):
             )
             self.assertIn("/check-pipeline", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+    def test_pipeline_coverage_reads_project_tsv(self) -> None:
+        cov = RESEARCH_CORE / "hooks" / "pipeline-coverage.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "Pipeline").mkdir()
+            (ws / "Pipeline" / "README.md").write_text("# README\n", encoding="utf-8")
+            proc = subprocess.run(
+                ["bash", str(cov)], cwd=str(ws), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("No pipeline docs yet", proc.stdout)
+
+            (ws / "numerics").mkdir()
+            (ws / "numerics" / "engine.py").write_text("x = 1\n", encoding="utf-8")
+            (ws / "Pipeline" / "engine.md").write_text("# engine\n", encoding="utf-8")
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "pipeline-map.tsv").write_text(
+                "numerics/engine.py\tPipeline/engine.md\n", encoding="utf-8"
+            )
+            proc = subprocess.run(
+                ["bash", str(cov)], cwd=str(ws), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertNotIn("Pipeline/README.md", proc.stdout)
+            self.assertIn("all mapped main codes have a pipeline", proc.stdout)
+
 
 class ContextCheckpointTests(unittest.TestCase):
     """Verify debounced PreInvocation checkpoint reminders."""
@@ -267,7 +301,6 @@ class ContextCheckpointTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertIn("session-checkpoint", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # Same bucket is debounced.
             rc, out, _ = run_hook(
                 ["python3", "./hooks/context-checkpoint.py"],
                 {"conversationId": "c1", "initialNumSteps": 15, "artifactDirectoryPath": str(art)},
@@ -276,7 +309,6 @@ class ContextCheckpointTests(unittest.TestCase):
             )
             self.assertEqual((rc, out), (0, {}))
 
-            # Next bucket triggers again.
             rc, out, _ = run_hook(
                 ["python3", "./hooks/context-checkpoint.py"],
                 {"conversationId": "c1", "initialNumSteps": 20, "artifactDirectoryPath": str(art)},
@@ -287,8 +319,8 @@ class ContextCheckpointTests(unittest.TestCase):
             self.assertIn("session-checkpoint", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
-class PromiseCheckerAndWolframHookTests(unittest.TestCase):
-    """Verify Stop hook behavior on Antigravity transcripts and Wolfram reaper."""
+class PromiseCheckerTests(unittest.TestCase):
+    """Verify Stop hook behavior on Antigravity transcripts."""
 
     def _write_transcript(self, path: Path, rows: list[dict[str, Any]]) -> None:
         path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
@@ -319,7 +351,6 @@ class PromiseCheckerAndWolframHookTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(out.get("decision"), "continue")
 
-            # Allowed when continuationActive is True or non-normal termination.
             for extra in ({"continuationActive": True}, {"terminationReason": "USER_CANCELED"}):
                 payload = {
                     "cwd": str(ws),
@@ -331,29 +362,33 @@ class PromiseCheckerAndWolframHookTests(unittest.TestCase):
                 rc, out, _ = run_hook(["python3", "./hooks/promise-checker.py"], payload, cwd=RESEARCH_CORE)
                 self.assertEqual((rc, out), (0, {}))
 
-            # Allowed when a write tool ran in the same turn.
-            self._write_transcript(
-                tr,
-                [
-                    {"type": "USER_INPUT", "content": "Save that bug"},
+            # Allowed when a write tool or mutating run_command ran in the turn.
+            for tool_call in (
+                {"name": "edit_file", "args": {"Path": "BUGS.md"}},
+                {"name": "run_command", "args": {"CommandLine": 'git commit -m "update"'}},
+            ):
+                self._write_transcript(
+                    tr,
+                    [
+                        {"type": "USER_INPUT", "content": "Save that bug"},
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "I've updated the changelog.",
+                            "tool_calls": [tool_call],
+                        },
+                    ],
+                )
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/promise-checker.py"],
                     {
-                        "type": "PLANNER_RESPONSE",
-                        "content": "I've noted that in BUGS.md.",
-                        "tool_calls": [{"name": "edit_file", "args": {"Path": "BUGS.md"}}],
+                        "cwd": str(ws),
+                        "transcriptPath": str(tr),
+                        "terminationReason": "NO_TOOL_CALL",
+                        "continuationActive": False,
                     },
-                ],
-            )
-            rc, out, _ = run_hook(
-                ["python3", "./hooks/promise-checker.py"],
-                {
-                    "cwd": str(ws),
-                    "transcriptPath": str(tr),
-                    "terminationReason": "NO_TOOL_CALL",
-                    "continuationActive": False,
-                },
-                cwd=RESEARCH_CORE,
-            )
-            self.assertEqual((rc, out), (0, {}))
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual((rc, out), (0, {}), tool_call)
 
     def test_promise_checker_handoff_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -371,34 +406,22 @@ class PromiseCheckerAndWolframHookTests(unittest.TestCase):
             self.assertEqual(out.get("decision"), "continue")
             self.assertIn("handoff/hx.sh lint", out["reason"])
 
-    def test_reap_wolfram_hook_emits_valid_json(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            rc, out, _ = run_hook(
-                ["bash", "./hooks/reap-wolfram-hook.sh"],
-                {"cwd": tmp},
-                cwd=WOLFRAM_OVERLEAF,
-                env={"HOME": tmp},
-            )
-            self.assertEqual(rc, 0)
-            self.assertEqual(out, {})
 
+class BootstrapAndIntegrationTests(unittest.TestCase):
+    """End-to-end smoke test for bootstrap.sh, LaTeX compile, and hx.sh/doc_lint."""
 
-class BootstrapTests(unittest.TestCase):
-    """End-to-end smoke test for scripts/bootstrap.sh."""
-
-    def test_bootstrap_scaffolds_lean_project(self) -> None:
+    def test_bootstrap_latex_and_handoff_integration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "my-proj"
             proj.mkdir()
             answers = "\n".join(
                 [
-                    "Pendulum Test",
-                    "Ada Lovelace",
-                    "p",  # python
-                    "n",  # overleaf
+                    "Yang-Mills & Holography",
+                    "Prof. O'Connor & Co.",
+                    "y",  # numerics
                     "n",  # dual remote
                     "n",  # big project
-                    "n",  # second agent
+                    "y",  # second agent (handoff/)
                     "y",  # git init
                 ]
             ) + "\n"
@@ -411,7 +434,7 @@ class BootstrapTests(unittest.TestCase):
                 cwd=str(proj),
                 env=env,
                 capture_output=True,
-                timeout=15,
+                timeout=20,
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
@@ -426,16 +449,78 @@ class BootstrapTests(unittest.TestCase):
                 ".agents/protected-paths.txt",
                 "Pipeline/README.md",
                 "audits/README.md",
+                "handoff/hx.sh",
                 "scripts/disk-sweep.sh",
             ):
                 self.assertTrue((proj / rel).exists(), f"Missing scaffolded file: {rel}")
 
             self.assertFalse((proj / "CLAUDE.md").exists())
             self.assertFalse((proj / ".claude").exists())
-            self.assertIn("Pendulum Test", (proj / "AGENTS.md").read_text(encoding="utf-8"))
-            self.assertIn("Ada Lovelace", (proj / "workbook.tex").read_text(encoding="utf-8"))
+            self.assertIn("Yang-Mills & Holography", (proj / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn("Prof. O'Connor \\& Co.", (proj / "workbook.tex").read_text(encoding="utf-8"))
+            self.assertIn("Prof. O'Connor & Co.", (proj / "BUGS.md").read_text(encoding="utf-8"))
             plugins_cfg = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
             self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core"])
+
+            # Verify handoff message generated by hx.sh passes both hx.sh lint and doc_lint.sh.
+            body = proj / "msg_body.md"
+            body.write_text(
+                "\n".join(
+                    [
+                        "VERDICT: CONFIRMED -- base check passed.",
+                        "THIS ROUND: finite verification at n = 2; does not establish n > 2.",
+                        "",
+                        "## Claim",
+                        "Base check passes.",
+                        "",
+                        "## Gates",
+                        "G1 passed; does not cover n > 2.",
+                        "",
+                        "## Touched",
+                        "none",
+                        "",
+                        "## Needs from you",
+                        "nothing -- FYI",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            p_new = subprocess.run(
+                ["bash", "handoff/hx.sh", "new", "codex", "Base check", "-b", "msg_body.md"],
+                cwd=str(proj),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_new.returncode, 0, p_new.stdout + p_new.stderr)
+            p_lint = subprocess.run(
+                ["bash", "handoff/hx.sh", "lint"], cwd=str(proj), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_lint.returncode, 0, p_lint.stdout + p_lint.stderr)
+            msg_files = list((proj / "handoff" / "msgs").glob("*.md"))
+            self.assertEqual(len(msg_files), 1)
+            p_doc = subprocess.run(
+                ["bash", str(RESEARCH_CORE / "skills" / "doc-audit" / "doc_lint.sh"), str(msg_files[0]), "--root", str(proj)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
+            self.assertIn("0 handoff-structure faults", p_doc.stdout)
+
+            # Verify starter LaTeX templates compile cleanly with latexrun if installed.
+            if shutil.which("latexrun"):
+                for tex in ("brief.tex", "workbook.tex"):
+                    p_tex = subprocess.run(
+                        ["latexrun", "--latex-cmd=lualatex", tex],
+                        cwd=str(proj),
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+                    self.assertEqual(p_tex.returncode, 0, f"{tex} failed:\n{p_tex.stdout}\n{p_tex.stderr}")
 
 
 if __name__ == "__main__":
