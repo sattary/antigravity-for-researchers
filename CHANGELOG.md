@@ -7,15 +7,14 @@ Notable, user-facing changes to this toolkit.
 Ported the research workflow toolkit from Claude Code to Google Antigravity (`agy` CLI, IDE, and Antigravity 2.0) while preserving upstream attribution to `Mexregkan/claude-for-researchers`.
 
 ### Added
-- **`plugins/research-core/`**: Native Antigravity plugin packaging `plugin.json`, `hooks.json`, Python 3 lifecycle hooks (`safety-guard.py`, `pipeline-guard.py`, `context-checkpoint.py`, `promise-checker.py`), `pipeline-coverage.sh`, and 13 core research skills with embedded read-only subagent rubrics.
-- **`plugins/wolfram-overleaf/`**: Opt-in Antigravity plugin (`disabled: true` by default) packaging `reap-wolfram-hook.sh` and the Mathematica/Wolfbook and Overleaf skills.
-- **New core skills**: `session-checkpoint` (replaces Claude Code's missing `PreCompact` hook), `round-planner`, and `safe-commit`.
-- **`tests/test_hooks.py`**: Stdlib `unittest` suite validating plugin/hook schemas, hook stdin/stdout protojson contracts, `SKILL.md` frontmatter, `AGENTS.md` size cap, and `scripts/bootstrap.sh` end-to-end scaffolding.
+- **`plugins/research-core/`**: Native Antigravity plugin packaging `plugin.json`, `hooks.json`, Python 3 lifecycle hooks (`safety-guard.py`, `pipeline-guard.py`, `context-checkpoint.py`, `promise-checker.py`), `pipeline-coverage.sh` (reading per-project `.agents/pipeline-map.tsv`), and 15 core research skills (including `overleaf-sync`, `session-checkpoint`, `round-planner`, and `safe-commit`) with embedded read-only subagent rubrics.
+- **`tests/test_hooks.py`**: Stdlib `unittest` suite validating plugin/hook schemas, hook stdin/stdout protojson contracts, `SKILL.md` frontmatter, `AGENTS.md`/`BUGS.md` size caps, `scripts/bootstrap.sh` end-to-end scaffolding, `hx.sh` + `doc_lint.sh` compatibility, and `latexrun` compilation of starter `.tex` templates.
 
 ### Changed
-- **Lean `starter/` layout**: Replaced `starter/CLAUDE.md` and `starter/.claude/` with `starter/AGENTS.md`, `starter/.agents/plugins.json`, and `starter/.agents/protected-paths.txt`. Updated `starter/handoff/hx.sh` and `handoff/README.md` to support the `antigravity` identity alongside `claude` and `codex`.
+- **Removed Wolfram/Mathematica/Wolfbook tooling**: Dropped `wolfram-overleaf`, Wolfbook docs, and `scripts/*wolfbook*`/`apply-notebook-ux.py`; folded `overleaf-sync` into `plugins/research-core/skills/`.
+- **Lean `starter/` layout**: Replaced `starter/CLAUDE.md` and `starter/.claude/` with `starter/AGENTS.md`, `starter/.agents/plugins.json`, and `starter/.agents/protected-paths.txt`; trimmed `starter/BUGS.md`; fixed `brief.tex` (`booktabs`) and `workbook.tex` so both compile out of the box with `latexrun`; aligned `handoff/hx.sh` (`THIS ROUND:` + `antigravity` default) with `doc_lint.sh`.
 - **`doc_lint.sh` and `selftest.sh`**: Extended agent-guide detection to `AGENTS.md` and `GEMINI.md` with regression tests.
-- **`scripts/bootstrap.sh`**: Scaffolds lean per-project files, wires `.agents/plugins.json` to the `plugins/` directory, and targets `sattary/antigravity-for-researchers`.
+- **`scripts/bootstrap.sh`**: Scaffolds lean per-project files, escapes LaTeX special characters (`&`, `%`, `_`, `#`), fills author/date stubs in `AGENTS.md` and `BUGS.md`, wires `.agents/plugins.json` to `research-core`, and targets `sattary/antigravity-for-researchers`.
 - **`README.md`**: Rewritten for the Antigravity architecture and verification workflow.
 
 ---
