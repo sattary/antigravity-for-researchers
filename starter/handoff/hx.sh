@@ -1,5 +1,5 @@
 #!/bin/bash
-# handoff/hx.sh -- the Claude <-> Codex mailbox helper.
+# handoff/hx.sh -- the multi-agent mailbox helper (Antigravity / Claude / Codex).
 # Usage:
 #   bash handoff/hx.sh list                     open threads (default)
 #   bash handoff/hx.sh mine <agent>             open threads addressed to <agent>
@@ -54,14 +54,14 @@ identity_of() {
 agent_key() { echo "$1" | awk '{print $1}'; }
 
 # --- who am I talking to / as ------------------------------------------------
-# If the caller does not say, guess from the environment: Antigravity sets
-# ANTIGRAVITY/AGY_CONVERSATION_ID, Claude Code sets CLAUDECODE=1. Otherwise codex.
+# If the caller does not say, guess from the environment: Claude Code sets
+# CLAUDECODE=1, Codex sets CODEX_HOME/CODEX_SANDBOX, otherwise default to antigravity.
 # Override with HX_FROM=<name>.
 whoami_agent() {
   if [ -n "${HX_FROM:-}" ]; then agent_key "$HX_FROM"
-  elif [ -n "${ANTIGRAVITY:-}${AGY_CONVERSATION_ID:-}" ]; then echo "antigravity"
   elif [ -n "${CLAUDECODE:-}" ]; then echo "claude"
-  else echo "codex"; fi
+  elif [ -n "${CODEX_HOME:-}${CODEX_SANDBOX:-}" ]; then echo "codex"
+  else echo "antigravity"; fi
 }
 
 next_id() {
@@ -133,6 +133,7 @@ EOF
 stub_body() {  # $1=path -- appended after the header
   cat >> "$1" <<'EOF'
 VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>
+THIS ROUND: <claim status + scope; what this round does NOT establish>
 
 ## Claim
 <one or two sentences -- the answer first, not the build-up>
@@ -154,7 +155,8 @@ EOF
 append_body() {  # $1=path $2=bodyfile
   [ -f "$2" ] || die "body file not found: $2"
   [ -s "$2" ] || die "body file is empty: $2"
-  grep -q '^VERDICT:' "$2" || printf 'VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>\n\n' >> "$1"
+  grep -q '^VERDICT:' "$2" || printf 'VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>\n' >> "$1"
+  grep -q '^THIS ROUND:' "$2" || printf 'THIS ROUND: <claim status + scope; what this round does NOT establish>\n\n' >> "$1"
   cat "$2" >> "$1"
 }
 
@@ -166,6 +168,7 @@ append_body() {  # $1=path $2=bodyfile
 # notation like <e1|M|v> and of "<=", and a crude rule flags those as stubs.
 # (It did, on three good messages, the first time this was written.)
 PLACEHOLDERS='VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>
+THIS ROUND: <claim status + scope; what this round does NOT establish>
 <one or two sentences -- the answer first, not the build-up>
 <what you checked, AND what the check does NOT cover.
  A gate whose scope is unstated is not evidence -- see README.>

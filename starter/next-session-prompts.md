@@ -47,7 +47,7 @@ a specific sentence written?]
 <!-- Anything the agent should check at session start: venv path, model to use, etc. -->
 
 - Run scripts as: `numerics/venv/bin/python numerics/<script>.py`
-- Compile: `pdflatex -interaction=nonstopmode workbook.tex` (twice for TOC)
+- Compile: `latexrun --latex-cmd=lualatex workbook.tex` (or `pdflatex` twice)
 - Check run log: `tail -f numerics/run.log`
 
 ---

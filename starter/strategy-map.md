@@ -22,7 +22,7 @@ HOW TO KEEP IT
   - Give a recommended order at the top.
   - When a strategy completes, fold its result into CHANGELOG.md and the
     big-picture status ledger (bigPicture.tex), and mark it DONE here.
-  - Record falsified detours so nobody (you, a collaborator, or Claude) repeats
+  - Record falsified detours so nobody (you, a collaborator, or the agent) repeats
     a route you already ruled out.
   - Keep the honesty ledger at the end current — it is what stops "tried one
     case numerically" from silently becoming "proven".

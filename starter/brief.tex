@@ -20,6 +20,7 @@
 \usepackage[utf8]{inputenc}
 \usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
 \usepackage{enumitem}
+\usepackage{booktabs}
 \usepackage{xcolor}
 \usepackage{mdframed}           % shaded boxes for highlighted results
 
@@ -65,7 +66,7 @@
 % Two or three key theorems stated precisely.
 % Someone reading only this section should know what the project has established.
 
-\begin{theorem}[\established, see workbook.tex \S\ref{...}]
+\begin{theorem}[\established, see workbook.tex \S\,[sec:label]]
 [Statement of main result.]
 \end{theorem}
 
@@ -75,7 +76,7 @@
 % -----------------------------------------------------------------------
 
 % Every symbol defined, with the exact normalisation used.
-% This section prevents Claude from guessing. Be explicit about signs,
+% This section prevents the agent from guessing. Be explicit about signs,
 % normalisations, and branch choices.
 
 \begin{definition}
@@ -96,7 +97,7 @@ there are multiple in the literature.]
 % Cross-reference workbook.tex for the derivation.
 % Tag each result: [ESTABLISHED], [CONJECTURED], or [OPEN].
 
-\begin{proposition}[\established, workbook.tex \S\ref{...}]
+\begin{proposition}[\established, workbook.tex \S\,[sec:label]]
 [Statement.]
 \end{proposition}
 

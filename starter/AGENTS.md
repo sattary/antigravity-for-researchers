@@ -42,7 +42,7 @@ Open a message only if its row is `OPEN` and addressed to you.
   `close <id|slug>`. A body is mandatory and unknown arguments fail.
 - **Run `bash handoff/hx.sh lint` before finishing.** It checks placeholders, minimum
   length, and the line cap (`MAXLINES` in `hx.sh`).
-- **Identities carry the model** (`antigravity (Gemini 4)`, `claude (Opus 5)`, `codex (...)`) --
+- **Identities carry the model** (`antigravity (Gemini)`, `claude (Opus 5)`, `codex (...)`) --
   `hx.sh` fills it in from the variables at its top.
 - **Never edit the other agent's message.** Reply instead.
 - **State what your checks do NOT cover.** Every gate needs an explicit scope clause.
@@ -155,6 +155,7 @@ Core research skills are provided by the `research-core` Antigravity plugin:
 - `round-planner` -- detect loops and specify one next task via an isolated read-only subagent.
 - `session-checkpoint` -- snapshot `AGENTS.md` and `next-session-prompts.md` before `/compact`.
 - `safe-commit` -- stage explicit files on a research branch (never `git add .` or direct `main` commits).
+- `overleaf-sync` -- optional status/pull/diff/publish for a paired `Overleaf/` clone.
 - `write-pipeline`, `check-pipeline`, `apply-pipeline` -- living Pipeline maps for large codes.
 
 Built-in Antigravity commands: use `/plan` before non-trivial multi-file edits, `/compact`
@@ -180,24 +181,24 @@ targeted line ranges and can miss downstream corrections.
 
 ## Numerics
 
-- Primary engine: Python + mpmath (`mp.dps = 30` unless stated otherwise)
-- venv: `numerics/venv/` -- run scripts as `numerics/venv/bin/python numerics/script.py`
-- Route long-running output to `numerics/run.log`
+- Primary engine: [e.g., Python + numpy/mpmath, or Julia]
+- Environment and run command: [e.g., `python3 -m pytest` or `.venv/bin/python script.py`]
+- Route long-running stdout to `numerics/` logs (gitignored) and commit validated scripts.
 
 ## Pipeline workflow
 
 When any code grows too big to hold in context, create one short living doc under
 `Pipeline/` (`write-pipeline`) that you read *before* opening the source:
-1. Check coverage with `pipeline-coverage.sh`.
+1. Map main codes in `.agents/pipeline-map.tsv` (`code<TAB>doc`) and check coverage with `pipeline-coverage.sh`.
 2. Audit doc + code periodically with a read-only `pipeline-auditor` subagent (`check-pipeline`).
 3. Keep code and doc aligned (`check-pipeline` when code changes; `apply-pipeline` when doc changes).
-   The `pipeline-guard` plugin hook nudges automatically on edits once a `Pipeline/*.md` exists.
+   The `pipeline-guard` plugin hook nudges automatically on edits once a non-README `Pipeline/*.md` exists.
 
 ## Git
 
 - Work on dedicated `research/<topic>` or `feature/<topic>` branches; keep `main`/`master` clean.
 - Stage explicit paths only (never `git add .`); no `Co-Authored-By` trailers unless requested.
-- Commit author: YOUR_NAME <your-email@example.com>
+- Commit author: [Author Name] <your-email@example.com>
 
 ## LaTeX gotchas
 

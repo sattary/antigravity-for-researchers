@@ -8,9 +8,8 @@
 #
 # Scaffolds lean per-project files (AGENTS.md, workbook.tex, brief.tex,
 # next-session-prompts.md, BUGS.md, .agents/protected-paths.txt, audits/, scripts/)
-# and connects the Antigravity plugins (research-core, optional wolfram-overleaf)
-# via .agents/plugins.json without copying skill trees into every repo.
-# Existing files are never overwritten.
+# and connects the Antigravity plugin (research-core) via .agents/plugins.json
+# without copying skill trees into every repo. Existing files are never overwritten.
 
 REPO_RAW="https://raw.githubusercontent.com/sattary/antigravity-for-researchers/main"
 
@@ -72,20 +71,10 @@ say "A few questions; only the relevant project files are scaffolded."
 say ""
 ask "Project title:";                       TITLE=$ANS
 ask "Author name (for the LaTeX documents):"; AUTHOR=$ANS
-ask "Numerics engine -- (m)athematica, (p)ython, (b)oth, (n)one:"
-case $ANS in
-    [Mm]*) NUMERICS=mathematica ;;
-    [Pp]*) NUMERICS=python ;;
-    [Bb]*) NUMERICS=both ;;
-    *)     NUMERICS=none ;;
-esac
-yesno "Is this paired with a SHARED Overleaf project?" n    && OVERLEAF=1 || OVERLEAF=0
-yesno "Do you push to TWO git remotes (e.g. GitHub + institution GitLab)?" n \
-                                                            && DUALREMOTE=1 || DUALREMOTE=0
-yesno "Large / multi-branch project? (adds bigPicture.tex, strategy-map.md, CHANGELOG.md)" n \
-                                                            && BIGPROJECT=1 || BIGPROJECT=0
-yesno "Will a SECOND agent (e.g. Claude Code or Codex) also work in this repo? (adds handoff/)" n \
-                                                            && TWOAGENTS=1 || TWOAGENTS=0
+yesno "Does this project run numerical computations (Python/Julia/etc.)?" y && NUMERICS=1 || NUMERICS=0
+yesno "Do you push to TWO git remotes (e.g. GitHub + institution GitLab)?" n && DUALREMOTE=1 || DUALREMOTE=0
+yesno "Large / multi-branch project? (adds bigPicture.tex, strategy-map.md, CHANGELOG.md)" n && BIGPROJECT=1 || BIGPROJECT=0
+yesno "Will a SECOND agent (e.g. Claude Code or Codex) also work in this repo? (adds handoff/)" n && TWOAGENTS=1 || TWOAGENTS=0
 
 say ""
 say "Core project files:"
@@ -107,32 +96,38 @@ if [ "$BIGPROJECT" -eq 1 ]; then
     core starter/CHANGELOG.md    CHANGELOG.md
 fi
 
-# Fill placeholders in starter templates.
-esc() { printf '%s' "$1" | sed 's/[&\\|]/\\&/g'; }
-TITLE_ESC=$(esc "$TITLE")
-AUTHOR_ESC=$(esc "$AUTHOR")
+# Escape LaTeX special chars (&, %, _, #) then sed metacharacters (&, \, |).
+sed_esc() { printf '%s' "$1" | sed 's/[&\\|]/\\&/g'; }
+tex_esc() { printf '%s' "$1" | sed 's/\\/\\textbackslash{}/g; s/[&%_#]/\\&/g'; }
+
+TITLE_TEX=$(sed_esc "$(tex_esc "$TITLE")")
+AUTHOR_TEX=$(sed_esc "$(tex_esc "$AUTHOR")")
+TITLE_MD=$(sed_esc "$TITLE")
+AUTHOR_MD=$(sed_esc "$AUTHOR")
+TODAY=$(date +%Y-%m-%d)
+
 for f in workbook.tex brief.tex bigPicture.tex; do
     [ -f "$f" ] || continue
-    sed -i.bak "s|\[Project Title\]|$TITLE_ESC|g; s|\[Author Name\]|$AUTHOR_ESC|g" "$f" \
-        && rm -f "$f.bak"
+    [ -n "$TITLE" ]  && sed -i.bak "s|\[Project Title\]|$TITLE_TEX|g" "$f"   && rm -f "$f.bak"
+    [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_TEX|g" "$f"   && rm -f "$f.bak"
 done
-if [ -f AGENTS.md ] && [ -n "$TITLE" ]; then
-    sed -i.bak "s|\[Project Name\]|$TITLE_ESC|g" AGENTS.md && rm -f AGENTS.md.bak
+
+if [ -f AGENTS.md ]; then
+    [ -n "$TITLE" ]  && sed -i.bak "s|\[Project Name\]|$TITLE_MD|g" AGENTS.md && rm -f AGENTS.md.bak
+    [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_MD|g" AGENTS.md && rm -f AGENTS.md.bak
+fi
+
+if [ -f BUGS.md ]; then
+    [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_MD|g" BUGS.md && rm -f BUGS.md.bak
+    sed -i.bak "s|\[DATE\]|$TODAY|g" BUGS.md && rm -f BUGS.md.bak
 fi
 
 # Optional numerics and Pipeline scaffolding.
-if [ "$NUMERICS" != "none" ]; then
+if [ "$NUMERICS" -eq 1 ]; then
     mkdir -p numerics/generated figures/generated Pipeline
     core starter/Pipeline/README.md Pipeline/README.md
     say "  ok   numerics/generated/ and figures/generated/"
 fi
-
-case $NUMERICS in mathematica|both)
-    mkdir -p .vscode scripts
-    core starter/.vscode/settings.json  .vscode/settings.json
-    core starter/scripts/wolfram-reap.sh scripts/wolfram-reap.sh
-    chmod +x scripts/wolfram-reap.sh 2>/dev/null ;;
-esac
 
 if [ "$DUALREMOTE" -eq 1 ]; then
     mkdir -p scripts
@@ -150,17 +145,7 @@ if [ "$TWOAGENTS" -eq 1 ]; then
     chmod +x handoff/hx.sh 2>/dev/null
 fi
 
-# Wire Antigravity plugins via .agents/plugins.json.
-NEED_WOLFRAM=0
-case $NUMERICS in mathematica|both) NEED_WOLFRAM=1 ;; esac
-[ "$OVERLEAF" -eq 1 ] && NEED_WOLFRAM=1
-
-if [ "$NEED_WOLFRAM" -eq 1 ]; then
-    PLUGINS_LIST='"research-core", "wolfram-overleaf"'
-else
-    PLUGINS_LIST='"research-core"'
-fi
-
+# Wire Antigravity research-core plugin via .agents/plugins.json.
 say ""
 say "Antigravity plugin wiring:"
 if [ -e ".agents/plugins.json" ]; then
@@ -171,12 +156,12 @@ elif [ -n "$REPO_LOCAL" ]; then
   "entries": [
     {
       "path": "$REPO_LOCAL/plugins",
-      "include_only": [$PLUGINS_LIST]
+      "include_only": ["research-core"]
     }
   ]
 }
 EOF
-    say "  ok   .agents/plugins.json -> $REPO_LOCAL/plugins ($PLUGINS_LIST)"
+    say "  ok   .agents/plugins.json -> $REPO_LOCAL/plugins (research-core)"
 else
     core starter/.agents/plugins.json .agents/plugins.json
     say "  note: update the path in .agents/plugins.json to your local clone of"
@@ -195,11 +180,10 @@ say "and paste the prompt below with your project description:"
 say "--------------------------------------------------------------------------"
 say "I set this project up with the Antigravity research bootstrap script, so"
 say "the template files and plugins are in place. Read AGENTS.md, workbook.tex,"
-say "brief.tex, next-session-prompts.md, and BUGS.md. Replace every bracketed"
-say "stub in them with real content from the description below (goal, file map,"
-say "conventions, introduction, a real first task in next-session-prompts.md, and"
-say "my name plus today's date in the BUGS.md standing rule). Ask rather than"
-say "inventing anything you do not know."
+say "brief.tex, next-session-prompts.md, and BUGS.md. Replace every remaining"
+say "bracketed stub with real content from the description below (goal, file map,"
+say "conventions, introduction, and a real first task in next-session-prompts.md)."
+say "Ask rather than inventing anything you do not know."
 say ""
 say "Project description:"
 say "--------------------------------------------------------------------------"
