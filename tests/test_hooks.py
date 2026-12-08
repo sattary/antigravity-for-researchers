@@ -128,8 +128,12 @@ class SafetyGuardTests(unittest.TestCase):
                 "git reset --hard HEAD",
                 "git push --force origin main",
                 "git add .",
+                "git add ./",
                 "git add -- .",
                 "git add -A && git commit -m test",
+                "echo $(rm -rf /tmp/x)",
+                "echo `rm -rf /tmp/x`",
+                'bash -c "rm -rf /tmp/x"',
             ]
             for cmd in risky_cmds:
                 rc, out, _ = run_hook(
@@ -160,6 +164,18 @@ class SafetyGuardTests(unittest.TestCase):
                 )
                 self.assertEqual(rc, 0)
                 self.assertEqual(out.get("decision"), "deny")
+
+            for redirect_cmd in (
+                "echo bad > data/ground-truth/x",
+                "cat foo >> numerics/validated.json",
+            ):
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/safety-guard.py"],
+                    {"toolCall": {"name": "run_command", "args": {"CommandLine": redirect_cmd}}, "cwd": str(ws)},
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.get("decision"), "deny", redirect_cmd)
 
             rc, out, _ = run_hook(
                 ["python3", "./hooks/safety-guard.py"],
@@ -362,10 +378,11 @@ class PromiseCheckerTests(unittest.TestCase):
                 rc, out, _ = run_hook(["python3", "./hooks/promise-checker.py"], payload, cwd=RESEARCH_CORE)
                 self.assertEqual((rc, out), (0, {}))
 
-            # Allowed when a write tool or mutating run_command ran in the turn.
+            # Allowed when a write tool, mutating command, or output redirect ran in the turn.
             for tool_call in (
                 {"name": "edit_file", "args": {"Path": "BUGS.md"}},
                 {"name": "run_command", "args": {"CommandLine": 'git commit -m "update"'}},
+                {"name": "run_command", "args": {"CommandLine": "echo hi > notes.txt"}},
             ):
                 self._write_transcript(
                     tr,
@@ -389,6 +406,31 @@ class PromiseCheckerTests(unittest.TestCase):
                     cwd=RESEARCH_CORE,
                 )
                 self.assertEqual((rc, out), (0, {}), tool_call)
+
+            # Read-only python3 -c print must still trigger promise-checker.
+            self._write_transcript(
+                tr,
+                [
+                    {"type": "USER_INPUT", "content": "Note convention"},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "I'll remember this convention.",
+                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -c 'print(1+1)'"}}],
+                    },
+                ],
+            )
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/promise-checker.py"],
+                {
+                    "cwd": str(ws),
+                    "transcriptPath": str(tr),
+                    "terminationReason": "NO_TOOL_CALL",
+                    "continuationActive": False,
+                },
+                cwd=RESEARCH_CORE,
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.get("decision"), "continue")
 
     def test_promise_checker_handoff_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -416,11 +458,11 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             proj.mkdir()
             answers = "\n".join(
                 [
-                    "Yang-Mills & Holography",
-                    "Prof. O'Connor & Co.",
+                    "Quantum Chaos & Zeta_Functions #1",
+                    "Prof. A. O'Connor & B. Smith",
                     "y",  # numerics
                     "n",  # dual remote
-                    "n",  # big project
+                    "y",  # big project
                     "y",  # second agent (handoff/)
                     "y",  # git init
                 ]
@@ -442,6 +484,9 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                 "AGENTS.md",
                 "workbook.tex",
                 "brief.tex",
+                "bigPicture.tex",
+                "strategy-map.md",
+                "CHANGELOG.md",
                 "next-session-prompts.md",
                 "BUGS.md",
                 ".gitignore",
@@ -456,11 +501,22 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
 
             self.assertFalse((proj / "CLAUDE.md").exists())
             self.assertFalse((proj / ".claude").exists())
-            self.assertIn("Yang-Mills & Holography", (proj / "AGENTS.md").read_text(encoding="utf-8"))
-            self.assertIn("Prof. O'Connor \\& Co.", (proj / "workbook.tex").read_text(encoding="utf-8"))
-            self.assertIn("Prof. O'Connor & Co.", (proj / "BUGS.md").read_text(encoding="utf-8"))
+            self.assertIn("Quantum Chaos & Zeta_Functions #1", (proj / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn(r"Prof. A. O'Connor \& B. Smith", (proj / "workbook.tex").read_text(encoding="utf-8"))
+            self.assertIn(r"Quantum Chaos \& Zeta\_Functions \#1", (proj / "bigPicture.tex").read_text(encoding="utf-8"))
+            self.assertIn("Prof. A. O'Connor & B. Smith", (proj / "BUGS.md").read_text(encoding="utf-8"))
             plugins_cfg = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
             self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core"])
+
+            # strategy-map.md must satisfy doc_lint.sh [10] out of the box.
+            p_smap = subprocess.run(
+                ["bash", str(RESEARCH_CORE / "skills" / "doc-audit" / "doc_lint.sh"), str(proj / "strategy-map.md"), "--root", str(proj)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_smap.returncode, 0, p_smap.stdout + p_smap.stderr)
+            self.assertIn("nothing missing for type 'strategy-map'", p_smap.stdout)
 
             # Verify handoff message generated by hx.sh passes both hx.sh lint and doc_lint.sh.
             body = proj / "msg_body.md"
@@ -509,9 +565,9 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
             self.assertIn("0 handoff-structure faults", p_doc.stdout)
 
-            # Verify starter LaTeX templates compile cleanly with latexrun if installed.
+            # Verify starter LaTeX templates compile cleanly with zero Missing character warnings.
             if shutil.which("latexrun"):
-                for tex in ("brief.tex", "workbook.tex"):
+                for tex in ("brief.tex", "workbook.tex", "bigPicture.tex"):
                     p_tex = subprocess.run(
                         ["latexrun", "--latex-cmd=lualatex", tex],
                         cwd=str(proj),
@@ -521,6 +577,16 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                         check=False,
                     )
                     self.assertEqual(p_tex.returncode, 0, f"{tex} failed:\n{p_tex.stdout}\n{p_tex.stderr}")
+                    log_path = proj / "latex.out" / f"{Path(tex).stem}.log"
+                    if log_path.is_file():
+                        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+                        self.assertNotIn("Missing character:", log_text, tex)
+
+                if shutil.which("pdftotext"):
+                    brief_txt = subprocess.check_output(["pdftotext", str(proj / "brief.pdf"), "-"], text=True)
+                    self.assertNotIn("[sec:label). ]", brief_txt)
+                    big_txt = subprocess.check_output(["pdftotext", str(proj / "bigPicture.pdf"), "-"], text=True)
+                    self.assertIn("Result that is fully proven", big_txt)
 
 
 if __name__ == "__main__":
