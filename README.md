@@ -15,13 +15,13 @@ Instead of copying skills and hooks into every research repository, this port se
 1. Clone this repository:
 
 ```bash
-git clone https://github.com/sattary/claude-for-researchers.git
+git clone https://github.com/sattary/antigravity-for-researchers.git
 ```
 
 2. Run `scripts/bootstrap.sh` inside a new or existing research directory:
 
 ```bash
-sh /path/to/claude-for-researchers/scripts/bootstrap.sh
+sh /path/to/antigravity-for-researchers/scripts/bootstrap.sh
 ```
 
 The script scaffolds the lean project files and writes `.agents/plugins.json` pointing at the cloned `plugins/` directory with only the plugins you selected.

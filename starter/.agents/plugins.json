@@ -1,7 +1,7 @@
 {
   "entries": [
     {
-      "path": "/path/to/claude-for-researchers/plugins",
+      "path": "/path/to/antigravity-for-researchers/plugins",
       "include_only": ["research-core"]
     }
   ]

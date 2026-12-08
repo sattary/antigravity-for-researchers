@@ -2,9 +2,9 @@
 # bootstrap.sh -- interactive setup for the Antigravity research workflow.
 #
 # Usage (run from the folder you want to set up):
-#   sh /path/to/claude-for-researchers/scripts/bootstrap.sh
+#   sh /path/to/antigravity-for-researchers/scripts/bootstrap.sh
 # or without cloning first:
-#   curl -fsSL https://raw.githubusercontent.com/sattary/claude-for-researchers/main/scripts/bootstrap.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/sattary/antigravity-for-researchers/main/scripts/bootstrap.sh | sh
 #
 # Scaffolds lean per-project files (AGENTS.md, workbook.tex, brief.tex,
 # next-session-prompts.md, BUGS.md, .agents/protected-paths.txt, audits/, scripts/)
@@ -12,7 +12,7 @@
 # via .agents/plugins.json without copying skill trees into every repo.
 # Existing files are never overwritten.
 
-REPO_RAW="https://raw.githubusercontent.com/sattary/claude-for-researchers/main"
+REPO_RAW="https://raw.githubusercontent.com/sattary/antigravity-for-researchers/main"
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -180,7 +180,7 @@ EOF
 else
     core starter/.agents/plugins.json .agents/plugins.json
     say "  note: update the path in .agents/plugins.json to your local clone of"
-    say "        https://github.com/sattary/claude-for-researchers (plugins/),"
+    say "        https://github.com/sattary/antigravity-for-researchers (plugins/),"
     say "        or install research-core globally into ~/.gemini/config/plugins/."
 fi
 

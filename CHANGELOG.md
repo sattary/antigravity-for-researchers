@@ -2,7 +2,7 @@
 
 Notable, user-facing changes to this toolkit.
 
-## Antigravity Port (`sattary/claude-for-researchers`) -- 2026-12-08
+## Antigravity Port (`sattary/antigravity-for-researchers`) -- 2026-12-08
 
 Ported the research workflow toolkit from Claude Code to Google Antigravity (`agy` CLI, IDE, and Antigravity 2.0) while preserving upstream attribution to `Mexregkan/claude-for-researchers`.
 
@@ -15,7 +15,7 @@ Ported the research workflow toolkit from Claude Code to Google Antigravity (`ag
 ### Changed
 - **Lean `starter/` layout**: Replaced `starter/CLAUDE.md` and `starter/.claude/` with `starter/AGENTS.md`, `starter/.agents/plugins.json`, and `starter/.agents/protected-paths.txt`. Updated `starter/handoff/hx.sh` and `handoff/README.md` to support the `antigravity` identity alongside `claude` and `codex`.
 - **`doc_lint.sh` and `selftest.sh`**: Extended agent-guide detection to `AGENTS.md` and `GEMINI.md` with regression tests.
-- **`scripts/bootstrap.sh`**: Scaffolds lean per-project files, wires `.agents/plugins.json` to the `plugins/` directory, and targets `sattary/claude-for-researchers`.
+- **`scripts/bootstrap.sh`**: Scaffolds lean per-project files, wires `.agents/plugins.json` to the `plugins/` directory, and targets `sattary/antigravity-for-researchers`.
 - **`README.md`**: Rewritten for the Antigravity architecture and verification workflow.
 
 ---
