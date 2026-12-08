@@ -98,7 +98,7 @@ disk-sweep.sh [--apply] [--days N] [--only sect,sect]
   --only LIST   run only these sections (comma-separated)
 
 Sections:
-  latex-aux         gitignored LaTeX aux files (.aux .log .out .toc .bbl .blg .synctex.gz)
+  latex-aux         gitignored LaTeX aux files (.aux .out .toc .bbl .blg .synctex.gz)
   run-logs          gitignored *.log run artifacts older than --days
   engine-scratch    gitignored generated data (*.npy *.npz *.h5 *.pkl) older than --days
   dupes             REPORT ONLY: large duplicate-sized files (never deletes)

@@ -40,29 +40,28 @@ echo "=== Pushing to $GITLAB_REMOTE/$BRANCH (as $GITLAB_NAME <$GITLAB_EMAIL>) ==
 #   git -c user.email="$GITLAB_EMAIL" -c user.name="$GITLAB_NAME" \
 #       push "$GITLAB_REMOTE" "$BRANCH"
 
-SYNC_BRANCH="gitlab-sync"
+# Create an institutional sync commit directly on top of gitlab/$BRANCH from
+# $BRANCH's tree so history never self-conflicts and the working tree stays clean.
+# shortcut: one-way mirror from $BRANCH to $GITLAB_REMOTE/$BRANCH; merge GitLab-only commits manually if two-way edits occur.
+git fetch "$GITLAB_REMOTE" "$BRANCH" 2>/dev/null || true
+SRC_TREE=$(git rev-parse "refs/heads/${BRANCH}^{tree}")
+SRC_SHA=$(git rev-parse --short "refs/heads/$BRANCH")
+PARENT_SHA=$(git rev-parse --verify --quiet "refs/remotes/$GITLAB_REMOTE/$BRANCH" || true)
 
-# Create or reset the sync branch to the current gitlab/main
-if git show-ref --quiet "refs/remotes/$GITLAB_REMOTE/$BRANCH"; then
-    git checkout -B "$SYNC_BRANCH" "$GITLAB_REMOTE/$BRANCH" 2>/dev/null || \
-    git checkout -B "$SYNC_BRANCH"
+if [ -n "$PARENT_SHA" ]; then
+    PARENT_TREE=$(git rev-parse "${PARENT_SHA}^{tree}")
+    if [ "$SRC_TREE" = "$PARENT_TREE" ]; then
+        echo "Already up to date with $GITLAB_REMOTE/$BRANCH."
+        exit 0
+    fi
+    SYNC_SHA=$(GIT_AUTHOR_NAME="$GITLAB_NAME" GIT_AUTHOR_EMAIL="$GITLAB_EMAIL" \
+        GIT_COMMITTER_NAME="$GITLAB_NAME" GIT_COMMITTER_EMAIL="$GITLAB_EMAIL" \
+        git commit-tree "$SRC_TREE" -p "$PARENT_SHA" -m "Sync $BRANCH ($SRC_SHA) from $GITHUB_REMOTE")
 else
-    git checkout -B "$SYNC_BRANCH"
+    SYNC_SHA=$(GIT_AUTHOR_NAME="$GITLAB_NAME" GIT_AUTHOR_EMAIL="$GITLAB_EMAIL" \
+        GIT_COMMITTER_NAME="$GITLAB_NAME" GIT_COMMITTER_EMAIL="$GITLAB_EMAIL" \
+        git commit-tree "$SRC_TREE" -m "Sync $BRANCH ($SRC_SHA) from $GITHUB_REMOTE")
 fi
 
-# Cherry-pick commits that are on $BRANCH but not on $GITLAB_REMOTE/$BRANCH
-if ! git cherry-pick "$(git merge-base HEAD "$GITHUB_REMOTE/$BRANCH")".."$GITHUB_REMOTE/$BRANCH" --no-commit; then
-    git cherry-pick --abort 2>/dev/null || true
-    echo "ERROR: cherry-pick failed or conflicted; aborted without touching $GITLAB_REMOTE." >&2
-    git checkout "$BRANCH"
-    exit 1
-fi
-if ! git diff --cached --quiet; then
-    git -c user.email="$GITLAB_EMAIL" -c user.name="$GITLAB_NAME" \
-        commit -m "Sync from $GITHUB_REMOTE/$BRANCH"
-fi
-git push "$GITLAB_REMOTE" "$SYNC_BRANCH:$BRANCH"
-
-# Return to main
-git checkout "$BRANCH"
+git push "$GITLAB_REMOTE" "$SYNC_SHA:refs/heads/$BRANCH"
 echo "Done."

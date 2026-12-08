@@ -70,9 +70,11 @@ next_id() {
 }
 
 slugify() {
-  echo "$1" | tr '[:upper:]' '[:lower:]' \
+  local s
+  s=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' \
     | sed -e 's/[^a-z0-9]\{1,\}/-/g' -e 's/^-//' -e 's/-$//' | cut -c1-40 \
-    | sed -e 's/-$//'
+    | sed -e 's/-$//')
+  printf '%s\n' "${s:-msg}"
 }
 
 find_msg() { ls msgs/"$1"-*.md 2>/dev/null | head -1; }

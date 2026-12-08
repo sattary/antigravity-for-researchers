@@ -86,7 +86,6 @@ PYTHON_WRITE_RE = re.compile(
 )
 PYTHON_WRITE_CALLS = frozenset(
     {
-        "open",
         "write_text",
         "write_bytes",
         "to_csv",
@@ -104,12 +103,40 @@ PYTHON_WRITE_CALLS = frozenset(
 )
 
 
-def python_inline_writes(command_line: str) -> bool:
+def _is_open_write_call(node: ast.Call) -> bool:
+    """Return True if an AST ``open(...)`` or ``.open(...)`` call uses a write mode."""
+    if isinstance(node.func, ast.Name) and node.func.id == "open":
+        is_builtin_or_io = True
+    elif isinstance(node.func, ast.Attribute) and node.func.attr == "open":
+        is_builtin_or_io = isinstance(node.func.value, ast.Name) and node.func.value.id == "io"
+    else:
+        return False
+
+    mode_node: Optional[ast.expr] = None
+    for kw in node.keywords:
+        if kw.arg == "mode":
+            mode_node = kw.value
+            break
+    if mode_node is None:
+        pos = 1 if is_builtin_or_io else 0
+        if len(node.args) > pos:
+            mode_node = node.args[pos]
+    if mode_node is None:
+        return False
+    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+        return any(ch in mode_node.value for ch in ("w", "a", "x", "+"))
+    return True
+
+
+def python_inline_writes(command_or_tokens: str | list[str]) -> bool:
     """Return True if ``python -c <code>`` contains an AST call to a write helper."""
-    try:
-        tokens = shlex.split(command_line)
-    except ValueError:
-        return bool(PYTHON_WRITE_RE.search(command_line))
+    if isinstance(command_or_tokens, list):
+        tokens = command_or_tokens
+    else:
+        try:
+            tokens = shlex.split(command_or_tokens)
+        except ValueError:
+            return bool(PYTHON_WRITE_RE.search(command_or_tokens))
     code = ""
     for i, tok in enumerate(tokens[:-1]):
         if tok == "-c":
@@ -123,6 +150,8 @@ def python_inline_writes(command_line: str) -> bool:
         return bool(PYTHON_WRITE_RE.search(code))
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            if _is_open_write_call(node):
+                return True
             if isinstance(node.func, ast.Name) and node.func.id in PYTHON_WRITE_CALLS:
                 return True
             if isinstance(node.func, ast.Attribute) and node.func.attr in PYTHON_WRITE_CALLS:
@@ -151,7 +180,7 @@ def has_output_redirect(command_line: str) -> bool:
             continue
         if not in_single and not in_double and ch == ">":
             j = i + 1
-            if j < n and command_line[j] == ">":
+            if j < n and command_line[j] in {">", "|"}:
                 j += 1
             if j < n and command_line[j] == "&":
                 i = j + 1
@@ -161,6 +190,24 @@ def has_output_redirect(command_line: str) -> bool:
                 return True
         i += 1
     return bool(re.search(r"\|\s*tee\b", command_line))
+
+
+def _split_shell_segments(command_line: str) -> list[list[str]]:
+    """Split ``command_line`` on unquoted shell control operators into argv lists."""
+    lexer = shlex.shlex(command_line, posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for tok in lexer:
+        if tok in {";", "&&", "||", "|", "&", "\n"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append(current)
+    return segments
 
 
 def is_mutating_command(call: dict[str, Any]) -> bool:
@@ -174,12 +221,22 @@ def is_mutating_command(call: dict[str, Any]) -> bool:
     stripped = cmd.strip()
     if has_output_redirect(stripped):
         return True
-    if re.match(r"^(?:/\S*/)?python[0-9.]*\s+-c\b", stripped):
-        return python_inline_writes(stripped)
-    for prefix in READONLY_CMD_PREFIXES:
-        if stripped == prefix or stripped.startswith(prefix + " "):
-            return False
-    return True
+    try:
+        segments = _split_shell_segments(stripped)
+    except ValueError:
+        return True
+    if not segments:
+        return False
+    for seg in segments:
+        if re.match(r"^(?:/\S*/)?python[0-9.]*$", seg[0]) and "-c" in seg[1:]:
+            if python_inline_writes(seg):
+                return True
+            continue
+        two = f"{seg[0]} {seg[1]}" if len(seg) >= 2 else ""
+        if seg[0] in READONLY_CMD_PREFIXES or two in READONLY_CMD_PREFIXES:
+            continue
+        return True
+    return False
 
 
 def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:

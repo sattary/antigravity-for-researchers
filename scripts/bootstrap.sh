@@ -58,12 +58,12 @@ fetch() { # $1 = path relative to repo root, $2 = destination
     fi
 }
 
-core() { # $1 = source rel path, $2 = destination -- never overwrite
+core() { # $1 = source rel path, $2 = destination -- never overwrite; returns 0 if created, 1 if skipped
     if [ -e "$2" ]; then
         say "  skip $2 (already exists -- not overwriting)"
-    else
-        fetch "$1" "$2" && say "  ok   $2"
+        return 1
     fi
+    fetch "$1" "$2" && say "  ok   $2"
 }
 
 say "== Antigravity research workspace bootstrap =="
@@ -79,11 +79,15 @@ yesno "Will a SECOND agent (e.g. Claude Code or Codex) also work in this repo? (
 say ""
 say "Core project files:"
 mkdir -p .agents audits scripts
-core starter/AGENTS.md                    AGENTS.md
-core starter/workbook.tex                 workbook.tex
-core starter/brief.tex                    brief.tex
+NEW_AGENTS=0
+NEW_BUGS=0
+NEW_TEX=""
+core starter/AGENTS.md AGENTS.md && NEW_AGENTS=1
+for t in workbook.tex brief.tex; do
+    core "starter/$t" "$t" && NEW_TEX="$NEW_TEX $t"
+done
 core starter/next-session-prompts.md      next-session-prompts.md
-core starter/BUGS.md                      BUGS.md
+core starter/BUGS.md BUGS.md && NEW_BUGS=1
 core starter/.gitignore                   .gitignore
 core starter/.agents/protected-paths.txt  .agents/protected-paths.txt
 core starter/audits/README.md             audits/README.md
@@ -91,7 +95,7 @@ core starter/scripts/disk-sweep.sh        scripts/disk-sweep.sh
 chmod +x scripts/disk-sweep.sh 2>/dev/null
 
 if [ "$BIGPROJECT" -eq 1 ]; then
-    core starter/bigPicture.tex  bigPicture.tex
+    core starter/bigPicture.tex bigPicture.tex && NEW_TEX="$NEW_TEX bigPicture.tex"
     core starter/strategy-map.md strategy-map.md
     core starter/CHANGELOG.md    CHANGELOG.md
 fi
@@ -129,13 +133,13 @@ TITLE_MD=$(sed_esc "$TITLE")
 AUTHOR_MD=$(sed_esc "$AUTHOR")
 TODAY=$(date +%Y-%m-%d)
 
-for f in workbook.tex brief.tex bigPicture.tex; do
+for f in $NEW_TEX; do
     [ -f "$f" ] || continue
     [ -n "$TITLE" ]  && sed -i.bak "s|\[Project Title\]|$TITLE_TEX|g" "$f"   && rm -f "$f.bak"
     [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_TEX|g" "$f"   && rm -f "$f.bak"
 done
 
-if [ -f AGENTS.md ]; then
+if [ "$NEW_AGENTS" -eq 1 ] && [ -f AGENTS.md ]; then
     [ -n "$TITLE" ]  && sed -i.bak "s|\[Project Name\]|$TITLE_MD|g" AGENTS.md && rm -f AGENTS.md.bak
     [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_MD|g" AGENTS.md && rm -f AGENTS.md.bak
     tmp_agents=$(mktemp)
@@ -151,11 +155,11 @@ if [ -f AGENTS.md ]; then
         big == 0 && /^- \*\*bigPicture\.tex/ { skip_file = 1; next }
         num == 0 && /^- \*\*numerics\/\*\*/ { skip_file = 1; next }
         skip_file && /^  / { next }
-        { skip_file = 0; print }
+        { skip_file = 0; if (big == 0) gsub(/ \/ `CHANGELOG\.md`/, ""); print }
     ' AGENTS.md > "$tmp_agents" && mv "$tmp_agents" AGENTS.md
 fi
 
-if [ -f BUGS.md ]; then
+if [ "$NEW_BUGS" -eq 1 ] && [ -f BUGS.md ]; then
     [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_MD|g" BUGS.md && rm -f BUGS.md.bak
     sed -i.bak "s|\[DATE\]|$TODAY|g" BUGS.md && rm -f BUGS.md.bak
 fi

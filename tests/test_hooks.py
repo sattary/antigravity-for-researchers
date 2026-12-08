@@ -111,6 +111,9 @@ class SafetyGuardTests(unittest.TestCase):
                 'git commit -m "remove old rm wrapper"',
                 'echo "do not use rm -rf"',
                 "python3 -m unittest",
+                "chmod 644 notes.txt",
+                "find . -name '*.py'",
+                "git push -u origin main",
             ]
             for cmd in safe_cmds:
                 rc, out, _ = run_hook(
@@ -143,6 +146,12 @@ class SafetyGuardTests(unittest.TestCase):
                 "echo $(rm -rf /tmp/x)",
                 "echo `rm -rf /tmp/x`",
                 'bash -c "rm -rf /tmp/x"',
+                "chmod -Rf 777 /tmp/x",
+                "env -S 'rm -rf /tmp/x'",
+                "env --split-string='rm -rf /tmp/x'",
+                "xargs sh -c 'rm /tmp/x'",
+                r"find . -exec sh -c 'rm {}' \;",
+                "git push origin +main",
             ]
             for cmd in risky_cmds:
                 rc, out, _ = run_hook(
@@ -178,6 +187,7 @@ class SafetyGuardTests(unittest.TestCase):
                 "echo bad > data/ground-truth/x",
                 "echo bad >| data/ground-truth/x",
                 "cat foo >> numerics/validated.json",
+                r"find . -exec sh -c 'echo bad > data/ground-truth/x' \;",
             ):
                 rc, out, _ = run_hook(
                     ["python3", "./hooks/safety-guard.py"],
@@ -413,6 +423,8 @@ class PromiseCheckerTests(unittest.TestCase):
                 {"name": "edit_file", "args": {"Path": "BUGS.md"}},
                 {"name": "run_command", "args": {"CommandLine": 'git commit -m "update"'}},
                 {"name": "run_command", "args": {"CommandLine": "echo hi > notes.txt"}},
+                {"name": "run_command", "args": {"CommandLine": 'python3 -c \'open("notes.txt", "w").write("x")\''}},
+                {"name": "run_command", "args": {"CommandLine": "echo done && git commit -m x"}},
             ):
                 self._write_transcript(
                     tr,
@@ -437,10 +449,13 @@ class PromiseCheckerTests(unittest.TestCase):
                 )
                 self.assertEqual((rc, out), (0, {}), tool_call)
 
-            # Read-only python3 -c print (even containing "open(" in string) must trigger promise-checker.
+            # Read-only commands and read-only open() must trigger promise-checker.
             for ro_cmd in (
                 "python3 -c 'print(1+1)'",
                 """python3 -c 'print("open(x)")'""",
+                """python3 -c 'open("notes.txt").read()'""",
+                """python3 -c 'open("notes.txt", "r").read()'""",
+                "echo hi >| /dev/null",
             ):
                 self._write_transcript(
                     tr,
@@ -624,6 +639,56 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
             self.assertIn("0 handoff-structure faults", p_doc.stdout)
 
+            # Empty-slug subject falls back to THREAD: msg and passes lint.
+            p_slug = subprocess.run(
+                ["bash", "handoff/hx.sh", "new", "codex", "$$$", "-b", "msg_body.md"],
+                cwd=str(proj),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_slug.returncode, 0, p_slug.stdout + p_slug.stderr)
+            slug_files = sorted((proj / "handoff" / "msgs").glob("*-msg.md"))
+            self.assertEqual(len(slug_files), 1)
+            self.assertIn("THREAD: msg", slug_files[0].read_text(encoding="utf-8"))
+            p_lint2 = subprocess.run(
+                ["bash", "handoff/hx.sh", "lint"], cwd=str(proj), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_lint2.returncode, 0, p_lint2.stdout + p_lint2.stderr)
+
+            # disk-sweep.sh --help latex-aux must match code (no .log).
+            p_help = subprocess.run(
+                ["bash", "scripts/disk-sweep.sh", "--help"],
+                cwd=str(proj),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_help.returncode, 0, p_help.stderr)
+            latex_aux_lines = [ln for ln in p_help.stdout.splitlines() if "latex-aux" in ln]
+            self.assertEqual(len(latex_aux_lines), 1)
+            self.assertNotIn(".log", latex_aux_lines[0])
+
+            # Re-running bootstrap.sh with all 'n' answers must not modify existing files.
+            agents_before = (proj / "AGENTS.md").read_bytes()
+            workbook_before = (proj / "workbook.tex").read_bytes()
+            bugs_before = (proj / "BUGS.md").read_bytes()
+            rerun_answers = "\n".join(["Other", "Other", "n", "n", "n", "n", "n"]) + "\n"
+            p_rerun = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
+                input=rerun_answers,
+                text=True,
+                cwd=str(proj),
+                env=env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(p_rerun.returncode, 0, p_rerun.stderr + p_rerun.stdout)
+            self.assertEqual((proj / "AGENTS.md").read_bytes(), agents_before)
+            self.assertEqual((proj / "workbook.tex").read_bytes(), workbook_before)
+            self.assertEqual((proj / "BUGS.md").read_bytes(), bugs_before)
+
             # Verify starter LaTeX templates compile cleanly with zero Missing character warnings.
             if shutil.which("latexrun"):
                 for tex in ("brief.tex", "workbook.tex", "bigPicture.tex"):
@@ -672,6 +737,71 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertNotIn("## Numerics", agents_txt)
             self.assertNotIn("## Pipeline workflow", agents_txt)
             self.assertNotIn("**bigPicture.tex", agents_txt)
+            self.assertNotIn("CHANGELOG.md", agents_txt)
+            p_doc = subprocess.run(
+                [
+                    "bash",
+                    str(RESEARCH_CORE / "skills" / "doc-audit" / "doc_lint.sh"),
+                    str(proj / "AGENTS.md"),
+                    "--root",
+                    str(proj),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
+            self.assertNotIn("NOT FOUND", p_doc.stdout)
+
+    def test_git_push_both_idempotent_and_multi_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gh = root / "github.git"
+            gl = root / "gitlab.git"
+            work = root / "work"
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(gh)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "--bare", "-b", "main", str(gl)], check=True, capture_output=True)
+            subprocess.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "GitHub Author"], cwd=str(work), check=True)
+            subprocess.run(["git", "config", "user.email", "gh@example.com"], cwd=str(work), check=True)
+            subprocess.run(["git", "remote", "add", "github", str(gh)], cwd=str(work), check=True)
+            subprocess.run(["git", "remote", "add", "gitlab", str(gl)], cwd=str(work), check=True)
+
+            shutil.copy2(REPO_ROOT / "starter" / "scripts" / "git-push-both.sh", work / "git-push-both.sh")
+            (work / "file.txt").write_text("v1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "git-push-both.sh", "file.txt"], cwd=str(work), check=True)
+            subprocess.run(["git", "commit", "-m", "c1"], cwd=str(work), check=True, capture_output=True)
+
+            # Initial sync push to both remotes.
+            p1 = subprocess.run(["bash", "./git-push-both.sh", "main"], cwd=str(work), capture_output=True, text=True, check=False)
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            gl_content = subprocess.check_output(["git", f"--git-dir={gl}", "show", "main:file.txt"], text=True)
+            self.assertEqual(gl_content, "v1\n")
+            gl_email = subprocess.check_output(["git", f"--git-dir={gl}", "log", "-1", "--format=%ae", "main"], text=True).strip()
+            self.assertEqual(gl_email, "YOUR_ID@YOUR_INSTITUTION.ac.uk")
+
+            # Re-run with zero new commits (must succeed cleanly).
+            p_empty = subprocess.run(["bash", "./git-push-both.sh", "main"], cwd=str(work), capture_output=True, text=True, check=False)
+            self.assertEqual(p_empty.returncode, 0, p_empty.stdout + p_empty.stderr)
+
+            # Second commit modifying same file.
+            (work / "file.txt").write_text("v2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "file.txt"], cwd=str(work), check=True)
+            subprocess.run(["git", "commit", "-m", "c2"], cwd=str(work), check=True, capture_output=True)
+            p2 = subprocess.run(["bash", "./git-push-both.sh", "main"], cwd=str(work), capture_output=True, text=True, check=False)
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+
+            # Fetch gitlab then push third commit modifying the same line (must not self-conflict).
+            subprocess.run(["git", "fetch", "gitlab"], cwd=str(work), check=True, capture_output=True)
+            (work / "file.txt").write_text("v3\n", encoding="utf-8")
+            subprocess.run(["git", "add", "file.txt"], cwd=str(work), check=True)
+            subprocess.run(["git", "commit", "-m", "c3"], cwd=str(work), check=True, capture_output=True)
+            p3 = subprocess.run(["bash", "./git-push-both.sh", "main"], cwd=str(work), capture_output=True, text=True, check=False)
+            self.assertEqual(p3.returncode, 0, p3.stdout + p3.stderr)
+            cur_branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=str(work), text=True).strip()
+            self.assertEqual(cur_branch, "main")
+            gl_content_v3 = subprocess.check_output(["git", f"--git-dir={gl}", "show", "main:file.txt"], text=True)
+            self.assertEqual(gl_content_v3, "v3\n")
 
 
 if __name__ == "__main__":

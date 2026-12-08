@@ -31,7 +31,7 @@ DANGEROUS_EXECUTABLES = frozenset({"rm", "rmdir", "mv", "dd", "truncate", "sudo"
 SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash"})
 WRAPPER_EXECUTABLES = frozenset({"command", "env", "nohup", "nice", "time", "timeout"})
 WRAPPER_ARG_FLAGS = {
-    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
 }
@@ -272,6 +272,7 @@ def split_shell_segments(command_line: str) -> list[list[str]]:
 def strip_env_and_wrappers(argv: list[str]) -> list[str]:
     """Advance past leading ``KEY=VAL`` assignments and simple command wrappers."""
     idx = 0
+    expansions = 0
     while idx < len(argv):
         tok = argv[idx]
         if ENV_ASSIGN_RE.match(tok):
@@ -281,11 +282,32 @@ def strip_env_and_wrappers(argv: list[str]) -> list[str]:
         if base in WRAPPER_EXECUTABLES:
             idx += 1
             arg_flags = WRAPPER_ARG_FLAGS.get(base, frozenset())
+            expanded_payload: Optional[str] = None
             while idx < len(argv) and argv[idx].startswith("-"):
                 flag = argv[idx]
                 idx += 1
+                if base == "env":
+                    if flag in {"-S", "--split-string"} and idx < len(argv):
+                        expanded_payload = argv[idx]
+                        idx += 1
+                        break
+                    if flag.startswith("--split-string="):
+                        expanded_payload = flag.split("=", 1)[1]
+                        break
+                    if flag.startswith("-S") and len(flag) > 2:
+                        expanded_payload = flag[2:]
+                        break
                 if flag in arg_flags and idx < len(argv):
                     idx += 1
+            if expanded_payload is not None and expansions < 4:
+                try:
+                    expanded = shlex.split(expanded_payload)
+                except ValueError:
+                    expanded = ["sh", "-c", expanded_payload]
+                argv = expanded + argv[idx:]
+                idx = 0
+                expansions += 1
+                continue
             if base == "timeout" and idx < len(argv):
                 idx += 1  # skip <duration>
             continue
@@ -293,16 +315,54 @@ def strip_env_and_wrappers(argv: list[str]) -> list[str]:
     return argv[idx:]
 
 
-def extract_shell_c_payload(argv: list[str]) -> Optional[str]:
-    """If ``argv`` is ``sh|bash|zsh|dash -c <script>``, return ``<script>``."""
+def _xargs_inner(args: list[str]) -> list[str]:
+    """Advance past ``xargs`` flags to its target command argv."""
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        flag = args[idx]
+        idx += 1
+        if flag in XARGS_ARG_FLAGS and idx < len(args):
+            idx += 1
+    return args[idx:]
+
+
+def _find_exec_cmds(args: list[str]) -> list[list[str]]:
+    """Return command argvs passed to ``find -exec/-execdir/-ok/-okdir`` actions."""
+    cmds: list[list[str]] = []
+    i = 0
+    while i < len(args):
+        if args[i] in {"-exec", "-execdir", "-ok", "-okdir"}:
+            j = i + 1
+            while j < len(args) and args[j] not in {";", "+"}:
+                j += 1
+            if j > i + 1:
+                cmds.append(args[i + 1 : j])
+            i = j + 1
+        else:
+            i += 1
+    return cmds
+
+
+def extract_shell_c_payloads(argv: list[str]) -> list[str]:
+    """Return nested shell ``-c`` scripts in direct, ``xargs``, or ``find -exec`` calls."""
     cmd = strip_env_and_wrappers(argv)
-    if not cmd or Path(cmd[0]).name not in SHELL_EXECUTABLES:
-        return None
-    for idx, tok in enumerate(cmd[1:], start=1):
-        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
-            if idx + 1 < len(cmd):
-                return cmd[idx + 1]
-    return None
+    if not cmd:
+        return []
+    exe = Path(cmd[0]).name
+    if exe in SHELL_EXECUTABLES:
+        for idx, tok in enumerate(cmd[1:], start=1):
+            if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+                if idx + 1 < len(cmd):
+                    return [cmd[idx + 1]]
+        return []
+    if exe == "xargs":
+        return extract_shell_c_payloads(_xargs_inner(cmd[1:]))
+    if exe == "find":
+        payloads: list[str] = []
+        for inner in _find_exec_cmds(cmd[1:]):
+            payloads.extend(extract_shell_c_payloads(inner))
+        return payloads
+    return []
 
 
 def inspect_segment(argv: list[str]) -> Optional[str]:
@@ -316,21 +376,19 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
     if exe in DANGEROUS_EXECUTABLES or exe.startswith("mkfs"):
         return exe
     if exe == "xargs":
-        idx = 0
-        while idx < len(args) and args[idx].startswith("-"):
-            flag = args[idx]
-            idx += 1
-            if flag in XARGS_ARG_FLAGS and idx < len(args):
-                idx += 1
-        return inspect_segment(args[idx:])
-    if exe == "chmod" and any(a == "-R" or a == "--recursive" for a in args):
+        return inspect_segment(_xargs_inner(args))
+    if exe == "chmod" and any(
+        a == "--recursive" or (a.startswith("-") and not a.startswith("--") and "R" in a[1:])
+        for a in args
+    ):
         return "chmod -R"
     if exe == "find":
         if "-delete" in args:
             return "find -delete"
-        for i, a in enumerate(args[:-1]):
-            if a in {"-exec", "-execdir", "-ok", "-okdir"} and Path(args[i + 1]).name == "rm":
-                return f"find {a} rm"
+        for inner in _find_exec_cmds(args):
+            hazard = inspect_segment(inner)
+            if hazard is not None:
+                return f"find -exec {hazard}"
     if exe == "git" and args:
         i = 0
         while i < len(args) and args[i].startswith("-"):
@@ -351,6 +409,7 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
         if sub == "push" and any(
             a in {"--force", "--force-with-lease", "--force-if-includes"}
             or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+            or a.startswith("+")
             for a in sub_args
         ):
             return "git push --force/-f"
@@ -410,8 +469,7 @@ def check_command(command_line: str, cwd: Optional[Path] = None, _depth: int = 0
                 "reason": f"Potentially destructive or bulk command ({hazard}); confirm before executing.",
             }
         if _depth < 3:
-            nested = extract_shell_c_payload(seg)
-            if nested is not None:
+            for nested in extract_shell_c_payloads(seg):
                 decision = check_command(nested, cwd=cwd, _depth=_depth + 1)
                 if decision is not None:
                     return decision
