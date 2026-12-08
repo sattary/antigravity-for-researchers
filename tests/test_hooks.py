@@ -127,10 +127,19 @@ class SafetyGuardTests(unittest.TestCase):
                 "mv workbook.tex workbook.tex.bak",
                 "git reset --hard HEAD",
                 "git push --force origin main",
+                "git push -fu origin main",
+                "git push --force-if-includes origin main",
                 "git add .",
                 "git add ./",
+                "git add *",
+                "git add -u",
                 "git add -- .",
                 "git add -A && git commit -m test",
+                "env -u FOO rm -rf /tmp/x",
+                "nice -n 10 rm -rf /tmp/x",
+                "timeout 5 rm -rf /tmp/x",
+                "find . -name x | xargs rm",
+                "find . -name x -ok rm {} +",
                 "echo $(rm -rf /tmp/x)",
                 "echo `rm -rf /tmp/x`",
                 'bash -c "rm -rf /tmp/x"',
@@ -167,6 +176,7 @@ class SafetyGuardTests(unittest.TestCase):
 
             for redirect_cmd in (
                 "echo bad > data/ground-truth/x",
+                "echo bad >| data/ground-truth/x",
                 "cat foo >> numerics/validated.json",
             ):
                 rc, out, _ = run_hook(
@@ -245,6 +255,26 @@ class PipelineGuardAndCoverageTests(unittest.TestCase):
                 cwd=RESEARCH_CORE,
             )
             self.assertEqual((rc, out), (0, {}))
+
+            # Nested Pipeline/<name>/README.md edits also queue apply-pipeline nudge.
+            (ws / "Pipeline" / "stage1").mkdir()
+            (ws / "Pipeline" / "stage1" / "README.md").write_text("# stage1\n", encoding="utf-8")
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--record"],
+                {
+                    "toolCall": {"name": "edit_file", "args": {"Path": "Pipeline/stage1/README.md"}},
+                    "cwd": str(ws),
+                    "artifactDirectoryPath": str(art),
+                },
+                cwd=RESEARCH_CORE,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--consume"],
+                {"cwd": str(ws), "artifactDirectoryPath": str(art)},
+                cwd=RESEARCH_CORE,
+            )
+            self.assertIn("/apply-pipeline", out["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # Code edit now queues check-pipeline nudge.
             rc, out, _ = run_hook(
@@ -407,30 +437,34 @@ class PromiseCheckerTests(unittest.TestCase):
                 )
                 self.assertEqual((rc, out), (0, {}), tool_call)
 
-            # Read-only python3 -c print must still trigger promise-checker.
-            self._write_transcript(
-                tr,
-                [
-                    {"type": "USER_INPUT", "content": "Note convention"},
+            # Read-only python3 -c print (even containing "open(" in string) must trigger promise-checker.
+            for ro_cmd in (
+                "python3 -c 'print(1+1)'",
+                """python3 -c 'print("open(x)")'""",
+            ):
+                self._write_transcript(
+                    tr,
+                    [
+                        {"type": "USER_INPUT", "content": "Note convention"},
+                        {
+                            "type": "PLANNER_RESPONSE",
+                            "content": "I'll remember this convention.",
+                            "tool_calls": [{"name": "run_command", "args": {"CommandLine": ro_cmd}}],
+                        },
+                    ],
+                )
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/promise-checker.py"],
                     {
-                        "type": "PLANNER_RESPONSE",
-                        "content": "I'll remember this convention.",
-                        "tool_calls": [{"name": "run_command", "args": {"CommandLine": "python3 -c 'print(1+1)'"}}],
+                        "cwd": str(ws),
+                        "transcriptPath": str(tr),
+                        "terminationReason": "NO_TOOL_CALL",
+                        "continuationActive": False,
                     },
-                ],
-            )
-            rc, out, _ = run_hook(
-                ["python3", "./hooks/promise-checker.py"],
-                {
-                    "cwd": str(ws),
-                    "transcriptPath": str(tr),
-                    "terminationReason": "NO_TOOL_CALL",
-                    "continuationActive": False,
-                },
-                cwd=RESEARCH_CORE,
-            )
-            self.assertEqual(rc, 0)
-            self.assertEqual(out.get("decision"), "continue")
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.get("decision"), "continue", ro_cmd)
 
     def test_promise_checker_handoff_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

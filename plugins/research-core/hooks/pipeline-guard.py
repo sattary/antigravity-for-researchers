@@ -92,7 +92,7 @@ def load_code_dirs(cwd: Path) -> tuple[str, ...]:
 def build_nudge(rel_path: str, cwd: Path) -> Optional[str]:
     """Build a Pipeline workflow reminder for ``rel_path``, or None to stay quiet."""
     base = Path(rel_path).name
-    if rel_path.startswith("Pipeline/") and rel_path.endswith(".md") and base != "README.md":
+    if rel_path.startswith("Pipeline/") and rel_path.endswith(".md") and rel_path != "Pipeline/README.md":
         return (
             f"pipeline-guard: you edited pipeline doc '{base}'. "
             "When a pipeline doc updates, code follows it: run /apply-pipeline to reconcile "

@@ -8,10 +8,12 @@ and runs ``handoff/hx.sh lint`` when a project uses the two-agent mailbox.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from typing import Any, Optional
@@ -82,6 +84,50 @@ PYTHON_WRITE_RE = re.compile(
     r"\b(?:open|write_text|write_bytes|to_csv|savetxt|savez?|dump)\s*\(|"
     r"\b(?:shutil\.(?:copy|move)|os\.(?:replace|rename))\b"
 )
+PYTHON_WRITE_CALLS = frozenset(
+    {
+        "open",
+        "write_text",
+        "write_bytes",
+        "to_csv",
+        "savetxt",
+        "save",
+        "savez",
+        "dump",
+        "copy",
+        "copy2",
+        "copyfile",
+        "move",
+        "replace",
+        "rename",
+    }
+)
+
+
+def python_inline_writes(command_line: str) -> bool:
+    """Return True if ``python -c <code>`` contains an AST call to a write helper."""
+    try:
+        tokens = shlex.split(command_line)
+    except ValueError:
+        return bool(PYTHON_WRITE_RE.search(command_line))
+    code = ""
+    for i, tok in enumerate(tokens[:-1]):
+        if tok == "-c":
+            code = tokens[i + 1]
+            break
+    if not code:
+        return False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return bool(PYTHON_WRITE_RE.search(code))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in PYTHON_WRITE_CALLS:
+                return True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in PYTHON_WRITE_CALLS:
+                return True
+    return False
 
 
 def has_output_redirect(command_line: str) -> bool:
@@ -129,7 +175,7 @@ def is_mutating_command(call: dict[str, Any]) -> bool:
     if has_output_redirect(stripped):
         return True
     if re.match(r"^(?:/\S*/)?python[0-9.]*\s+-c\b", stripped):
-        return bool(PYTHON_WRITE_RE.search(stripped))
+        return python_inline_writes(stripped)
     for prefix in READONLY_CMD_PREFIXES:
         if stripped == prefix or stripped.startswith(prefix + " "):
             return False

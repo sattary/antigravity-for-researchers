@@ -29,7 +29,13 @@ WRITE_TOOLS = frozenset(
 
 DANGEROUS_EXECUTABLES = frozenset({"rm", "rmdir", "mv", "dd", "truncate", "sudo", "fdisk", "shred"})
 SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash"})
-WRAPPER_EXECUTABLES = frozenset({"command", "env", "nohup", "nice", "time"})
+WRAPPER_EXECUTABLES = frozenset({"command", "env", "nohup", "nice", "time", "timeout"})
+WRAPPER_ARG_FLAGS = {
+    "env": frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+    "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
+}
+XARGS_ARG_FLAGS = frozenset({"-I", "-L", "-n", "-P", "-d", "-E", "-a", "-s"})
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 DOT_SLASH_RE = re.compile(r"^\./*$")
 
@@ -146,7 +152,7 @@ def extract_unquoted_redirects(command_line: str) -> list[str]:
             continue
         if not in_single and not in_double and ch == ">":
             i += 1
-            if i < n and command_line[i] == ">":
+            if i < n and command_line[i] in {">", "|"}:
                 i += 1
             if i < n and command_line[i] == "&":
                 # File-descriptor duplication (e.g. 2>&1), not a path write.
@@ -274,8 +280,14 @@ def strip_env_and_wrappers(argv: list[str]) -> list[str]:
         base = Path(tok).name
         if base in WRAPPER_EXECUTABLES:
             idx += 1
+            arg_flags = WRAPPER_ARG_FLAGS.get(base, frozenset())
             while idx < len(argv) and argv[idx].startswith("-"):
+                flag = argv[idx]
                 idx += 1
+                if flag in arg_flags and idx < len(argv):
+                    idx += 1
+            if base == "timeout" and idx < len(argv):
+                idx += 1  # skip <duration>
             continue
         break
     return argv[idx:]
@@ -303,14 +315,22 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
 
     if exe in DANGEROUS_EXECUTABLES or exe.startswith("mkfs"):
         return exe
+    if exe == "xargs":
+        idx = 0
+        while idx < len(args) and args[idx].startswith("-"):
+            flag = args[idx]
+            idx += 1
+            if flag in XARGS_ARG_FLAGS and idx < len(args):
+                idx += 1
+        return inspect_segment(args[idx:])
     if exe == "chmod" and any(a == "-R" or a == "--recursive" for a in args):
         return "chmod -R"
     if exe == "find":
         if "-delete" in args:
             return "find -delete"
         for i, a in enumerate(args[:-1]):
-            if a in {"-exec", "-execdir"} and Path(args[i + 1]).name == "rm":
-                return "find -exec rm"
+            if a in {"-exec", "-execdir", "-ok", "-okdir"} and Path(args[i + 1]).name == "rm":
+                return f"find {a} rm"
     if exe == "git" and args:
         i = 0
         while i < len(args) and args[i].startswith("-"):
@@ -328,10 +348,16 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
             return "git clean"
         if sub == "checkout" and "--" in sub_args:
             return "git checkout --"
-        if sub == "push" and any(a in {"-f", "--force", "--force-with-lease"} for a in sub_args):
+        if sub == "push" and any(
+            a in {"--force", "--force-with-lease", "--force-if-includes"}
+            or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+            for a in sub_args
+        ):
             return "git push --force/-f"
-        if sub == "add" and any(a in {"-A", "--all"} or DOT_SLASH_RE.match(a) for a in sub_args):
-            return "git add . / ./ / -A / --all"
+        if sub == "add" and any(
+            a in {"-A", "--all", "*", "-u", "--update"} or DOT_SLASH_RE.match(a) for a in sub_args
+        ):
+            return "git add . / ./ / * / -A / -u"
     return None
 
 
@@ -352,7 +378,7 @@ def check_protected_write(target: str, cwd: Path) -> Optional[dict[str, Any]]:
 
 def check_command(command_line: str, cwd: Optional[Path] = None, _depth: int = 0) -> Optional[dict[str, Any]]:
     """Evaluate a shell command (including redirects and nested subshells)."""
-    # ponytail: arbitrary inline scripts (python3 -c open(...)) rely on OS sandboxing, not shell argv inspection.
+    # shortcut: arbitrary scripts or cp/tee/sed -i rely on OS sandbox; upgrade to sandbox policy when strict isolation is required.
     if cwd is not None:
         for target in extract_unquoted_redirects(command_line):
             decision = check_protected_write(target, cwd)
