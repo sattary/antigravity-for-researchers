@@ -38,8 +38,7 @@
 #   disk-sweep.sh --days 30 --only run-logs        # one section, older than 30 days
 #   disk-sweep.sh --only dupes                     # report big duplicates, delete nothing
 #
-# To run it weekly, see the toolkit README, "Long runs leave things behind" — and rotate
-# the log, or your cleanup tool becomes a disk-growth source of its own.
+# Set up a weekly cron or timer if desired, and rotate logs so cleanup does not grow disk.
 
 set -uo pipefail
 
@@ -63,11 +62,11 @@ fi
 # it. Three real collisions, all found on one project's first dry run, all gitignored and so
 # all called disposable by git:
 #
-#   *.out  in the latex-aux glob this means hyperref bookmark files. In the same tree it was
-#          also the extension of the Wolfram result logs behind a published section.
+#   *.out  in the latex-aux glob this means hyperref bookmark files; in a numerics tree it
+#          can also be the stdout log behind a published section.
 #   *.log  in the run-logs glob this means noise. One such file carried the rank line that
 #          was the consistency evidence a published claim cites.
-#   *.mx   in the engine-scratch glob this means scratch. Some were the FROZEN base states
+#   *.npy  in the engine-scratch glob this means scratch. Some were frozen reference arrays
 #          used as regression gates.
 #
 # Same extension as the scratch beside them, opposite value. No rule about file shape can

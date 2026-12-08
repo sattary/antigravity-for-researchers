@@ -29,6 +29,8 @@ and what open question are you working toward?]
   truth: nothing downstream may cite an audit as evidence. Delete this line if unused.
 - **.agents/protected-paths.txt** -- glob patterns blocked from accidental edits by the
   `safety-guard` PreToolUse hook (cached ground-truth data, validated states).
+- **bigPicture.tex / strategy-map.md / CHANGELOG.md** -- optional big-project files (overview,
+  route plan, and dated result log). Delete this line if unused.
 - **handoff/** -- mailbox shared with a second agent (`INBOX.md` is the ONLY file read at
   session start). Delete this line and the Handover section below if only one agent works here.
 
@@ -202,6 +204,6 @@ When any code grows too big to hold in context, create one short living doc unde
 
 ## LaTeX gotchas
 
-- `\Res` is defined as `\DeclareRobustCommand` if used in section headings.
+- Declare section-heading math macros with `\DeclareRobustCommand` if used inside headings.
 - Macros in use: [list your custom macros]
 - Compile via `latex-compile` (`latexrun --latex-cmd=lualatex` or twice with `pdflatex`).

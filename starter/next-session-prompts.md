@@ -46,7 +46,7 @@ a specific sentence written?]
 ## Tooling reminders
 <!-- Anything the agent should check at session start: venv path, model to use, etc. -->
 
-- Run scripts as: `numerics/venv/bin/python numerics/<script>.py`
+- Run scripts as: `.venv/bin/python numerics/<script>.py` (or `python3`)
 - Compile: `latexrun --latex-cmd=lualatex workbook.tex` (or `pdflatex` twice)
 - Check run log: `tail -f numerics/run.log`
 

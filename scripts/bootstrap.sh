@@ -96,9 +96,22 @@ if [ "$BIGPROJECT" -eq 1 ]; then
     core starter/CHANGELOG.md    CHANGELOG.md
 fi
 
-# Escape LaTeX special chars (&, %, _, #) then sed metacharacters (&, \, |).
+# Escape LaTeX special chars in one pass, then sed replacement metacharacters (&, \, |).
 sed_esc() { printf '%s' "$1" | sed 's/[&\\|]/\\&/g'; }
-tex_esc() { printf '%s' "$1" | sed 's/\\/\\textbackslash{}/g; s/[&%_#]/\\&/g'; }
+tex_esc() {
+    awk -v s="$1" 'BEGIN {
+        out = ""
+        for (i = 1; i <= length(s); i++) {
+            c = substr(s, i, 1)
+            if (c == "\\") out = out "\\textbackslash{}"
+            else if (c ~ /[&%_#${}]/) out = out "\\" c
+            else if (c == "^") out = out "\\textasciicircum{}"
+            else if (c == "~") out = out "\\textasciitilde{}"
+            else out = out c
+        }
+        printf "%s", out
+    }'
+}
 
 TITLE_TEX=$(sed_esc "$(tex_esc "$TITLE")")
 AUTHOR_TEX=$(sed_esc "$(tex_esc "$AUTHOR")")
@@ -150,23 +163,40 @@ say ""
 say "Antigravity plugin wiring:"
 if [ -e ".agents/plugins.json" ]; then
     say "  skip .agents/plugins.json (already exists -- not overwriting)"
-elif [ -n "$REPO_LOCAL" ]; then
-    cat > .agents/plugins.json <<EOF
+else
+    PLUGIN_ROOT=""
+    if [ -n "$REPO_LOCAL" ]; then
+        PLUGIN_ROOT="$REPO_LOCAL/plugins"
+    elif command -v git >/dev/null 2>&1; then
+        PLUGIN_CLONE="${AFR_PLUGIN_DIR:-$HOME/.local/share/antigravity-for-researchers}"
+        if [ -d "$PLUGIN_CLONE/plugins/research-core" ]; then
+            PLUGIN_ROOT="$PLUGIN_CLONE/plugins"
+        else
+            mkdir -p "$(dirname "$PLUGIN_CLONE")"
+            if git clone --depth 1 https://github.com/sattary/antigravity-for-researchers.git "$PLUGIN_CLONE" >/dev/null 2>&1; then
+                PLUGIN_ROOT="$PLUGIN_CLONE/plugins"
+            fi
+        fi
+    fi
+
+    if [ -n "$PLUGIN_ROOT" ]; then
+        cat > .agents/plugins.json <<EOF
 {
   "entries": [
     {
-      "path": "$REPO_LOCAL/plugins",
+      "path": "$PLUGIN_ROOT",
       "include_only": ["research-core"]
     }
   ]
 }
 EOF
-    say "  ok   .agents/plugins.json -> $REPO_LOCAL/plugins (research-core)"
-else
-    core starter/.agents/plugins.json .agents/plugins.json
-    say "  note: update the path in .agents/plugins.json to your local clone of"
-    say "        https://github.com/sattary/antigravity-for-researchers (plugins/),"
-    say "        or install research-core globally into ~/.gemini/config/plugins/."
+        say "  ok   .agents/plugins.json -> $PLUGIN_ROOT (research-core)"
+    else
+        core starter/.agents/plugins.json .agents/plugins.json
+        say "  note: update the path in .agents/plugins.json to your local clone of"
+        say "        https://github.com/sattary/antigravity-for-researchers (plugins/),"
+        say "        or install research-core globally into ~/.gemini/config/plugins/."
+    fi
 fi
 
 if [ ! -d .git ]; then
@@ -174,13 +204,16 @@ if [ ! -d .git ]; then
     yesno "This folder is not a git repository -- run git init?" y && git init -q && say "  ok   git init"
 fi
 
+EXTRA_FILES=""
+[ "$BIGPROJECT" -eq 1 ] && EXTRA_FILES="bigPicture.tex, strategy-map.md, "
+
 say ""
 say "Structure is in place. Start an Antigravity session (agy) in this folder"
 say "and paste the prompt below with your project description:"
 say "--------------------------------------------------------------------------"
 say "I set this project up with the Antigravity research bootstrap script, so"
 say "the template files and plugins are in place. Read AGENTS.md, workbook.tex,"
-say "brief.tex, next-session-prompts.md, and BUGS.md. Replace every remaining"
+say "brief.tex, ${EXTRA_FILES}next-session-prompts.md, and BUGS.md. Replace every remaining"
 say "bracketed stub with real content from the description below (goal, file map,"
 say "conventions, introduction, and a real first task in next-session-prompts.md)."
 say "Ask rather than inventing anything you do not know."

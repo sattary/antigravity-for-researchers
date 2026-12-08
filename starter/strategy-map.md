@@ -28,7 +28,8 @@ HOW TO KEEP IT
     case numerically" from silently becoming "proven".
 -->
 
-**Recommended order:** A → C → E  (B and D are optional / can run in parallel).
+**Recommended order:** A -> C -> E  (B and D are optional / can run in parallel).
+**Next task:** [single concrete check for the active strategy].
 
 ---
 
@@ -41,6 +42,7 @@ HOW TO KEEP IT
 2. [step] — [...] — [...]
 3. [step] — [...] — [...]
 
+**Stop rule:** [exact first residual or failure condition that kills this route].
 **Falsified detours:** [what was tried on this route and ruled out, with the
 one-line reason, so it is not attempted again].
 

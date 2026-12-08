@@ -7,7 +7,7 @@ no edits to the document.
 
 - **Name:** `YYYY-MM-DD-<doc-slug>.md`, e.g. `2026-09-03-workbook-sec-12-residues.md`.
   A re-audit of the same document gets a new dated file that links the previous one.
-- **Shape:** `plugins/research-core/skills/doc-audit/report-template.md` — summary verdict, ranked
+- **Shape:** `report-template.md` (in the `research-core` plugin under `skills/doc-audit/`) -- summary verdict, ranked
   findings with verbatim quotes and proposed replacement text, drift table, claim ledger,
   rubric, fresh-context reads, **what was not checked**.
 - **Status:** an audit report is an *evaluation*, never canonical truth. It is written in
