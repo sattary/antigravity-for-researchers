@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 from typing import Any, Optional
 
@@ -25,24 +26,16 @@ WRITE_TOOLS = frozenset(
     }
 )
 
-# Command patterns that must prompt the user even in permissive execution modes.
-DANGEROUS_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("rm", re.compile(r"(?:^|[;&|(\s])rm\s+")),
-    ("rmdir", re.compile(r"(?:^|[;&|(\s])rmdir\s+")),
+DANGEROUS_EXECUTABLES = frozenset({"rm", "rmdir", "mv", "dd", "truncate", "sudo", "fdisk", "shred"})
+WRAPPER_EXECUTABLES = frozenset({"command", "env", "nohup", "nice", "time"})
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+
+# Fallback regexes used only when shlex cannot parse unbalanced shell quotes.
+FALLBACK_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("rm", re.compile(r"(?:^|[;&|(\s])(?:/\S*/)?rm\s+")),
     ("git reset --hard", re.compile(r"\bgit\s+reset\s+--hard\b")),
-    ("git clean", re.compile(r"\bgit\s+clean\b")),
-    ("git checkout --", re.compile(r"\bgit\s+checkout\s+--(?:\s|$)")),
     ("git push --force/-f", re.compile(r"\bgit\s+push\b[^\n]*(?:\s-f\b|\s--force(?:-with-lease)?\b)")),
-    ("git add . / -A / --all", re.compile(r"\bgit\s+add\s+(?:\.(?=\s|$|[;&|])|-A(?=\s|$|[;&|])|--all(?=\s|$|[;&|]))")),
-    ("chmod -R", re.compile(r"\bchmod\s+-R\b")),
-    ("dd", re.compile(r"(?:^|[;&|(\s])dd\s+")),
-    ("truncate", re.compile(r"(?:^|[;&|(\s])truncate\s+")),
-    ("find -delete", re.compile(r"\bfind\b[^\n]*\s-delete\b")),
-    ("find -exec rm", re.compile(r"\bfind\b[^\n]*\s-exec\s+rm\b")),
-    ("sudo", re.compile(r"(?:^|[;&|(\s])sudo\s+")),
-    ("mkfs", re.compile(r"(?:^|[;&|(\s])mkfs(?:\.\w+)?\s+")),
-    ("fdisk", re.compile(r"(?:^|[;&|(\s])fdisk\s+")),
-    ("shred", re.compile(r"(?:^|[;&|(\s])shred\s+")),
+    ("git add . / -A / --all", re.compile(r"\bgit\s+add\b[^\n]*(?:\s\.(?=\s|$|[;&|])|\s-A(?=\s|$|[;&|])|\s--all(?=\s|$|[;&|]))")),
 )
 
 
@@ -70,7 +63,7 @@ def extract_target_path(args: dict[str, Any]) -> str:
 
 def normalize_rel_path(target: str, cwd: Path) -> str:
     """Return POSIX path relative to ``cwd`` when inside the workspace."""
-    raw = target.lstrip("./") if target.startswith("./") else target
+    raw = target[2:] if target.startswith("./") else target
     try:
         cwd_resolved = cwd.resolve()
         candidate = Path(target)
@@ -128,13 +121,106 @@ def load_protected_patterns(cwd: Path) -> list[str]:
     return patterns
 
 
+def split_shell_segments(command_line: str) -> list[list[str]]:
+    """Split a shell command string on unquoted control operators into argv lists."""
+    lexer = shlex.shlex(command_line, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    tokens = list(lexer)
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if tok in {";", "&&", "||", "|", "&", "\n"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def strip_env_and_wrappers(argv: list[str]) -> list[str]:
+    """Advance past leading ``KEY=VAL`` assignments and simple command wrappers."""
+    idx = 0
+    while idx < len(argv):
+        tok = argv[idx]
+        if ENV_ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        base = Path(tok).name
+        if base in WRAPPER_EXECUTABLES:
+            idx += 1
+            while idx < len(argv) and argv[idx].startswith("-"):
+                idx += 1
+            continue
+        break
+    return argv[idx:]
+
+
+def inspect_segment(argv: list[str]) -> Optional[str]:
+    """Return a short hazard label if ``argv`` is destructive or bulk-staging."""
+    cmd = strip_env_and_wrappers(argv)
+    if not cmd:
+        return None
+    exe = Path(cmd[0]).name
+    args = cmd[1:]
+
+    if exe in DANGEROUS_EXECUTABLES or exe.startswith("mkfs"):
+        return exe
+    if exe == "chmod" and any(a == "-R" or a == "--recursive" for a in args):
+        return "chmod -R"
+    if exe == "find":
+        if "-delete" in args:
+            return "find -delete"
+        for i, a in enumerate(args[:-1]):
+            if a in {"-exec", "-execdir"} and Path(args[i + 1]).name == "rm":
+                return "find -exec rm"
+    if exe == "git" and args:
+        # Skip leading git flags like -C <dir> before finding the subcommand.
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] in {"-C", "-c", "--git-dir", "--work-tree"}:
+                i += 2
+            else:
+                i += 1
+        if i >= len(args):
+            return None
+        sub = args[i]
+        sub_args = args[i + 1 :]
+        if sub == "reset" and "--hard" in sub_args:
+            return "git reset --hard"
+        if sub == "clean":
+            return "git clean"
+        if sub == "checkout" and "--" in sub_args:
+            return "git checkout --"
+        if sub == "push" and any(a in {"-f", "--force", "--force-with-lease"} for a in sub_args):
+            return "git push --force/-f"
+        if sub == "add" and any(a in {".", "-A", "--all"} for a in sub_args):
+            return "git add . / -A / --all"
+    return None
+
+
 def check_command(command_line: str) -> Optional[dict[str, Any]]:
     """Return ``force_ask`` decision if a shell command matches a dangerous pattern."""
-    for label, regex in DANGEROUS_CMD_PATTERNS:
-        if regex.search(command_line):
+    # ponytail: arbitrary inline scripts (python3 -c open(...)) rely on OS sandboxing, not shell argv inspection.
+    try:
+        segments = split_shell_segments(command_line)
+    except ValueError:
+        for label, regex in FALLBACK_CMD_PATTERNS:
+            if regex.search(command_line):
+                return {
+                    "decision": "force_ask",
+                    "reason": f"Potentially destructive or bulk command ({label}); confirm before executing.",
+                }
+        return None
+
+    for seg in segments:
+        hazard = inspect_segment(seg)
+        if hazard is not None:
             return {
                 "decision": "force_ask",
-                "reason": f"Potentially destructive or bulk command ({label}); confirm before executing.",
+                "reason": f"Potentially destructive or bulk command ({hazard}); confirm before executing.",
             }
     return None
 

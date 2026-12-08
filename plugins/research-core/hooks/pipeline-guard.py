@@ -66,11 +66,11 @@ def normalize_rel_path(target: str, cwd: Path) -> str:
 
 
 def has_pipeline_docs(cwd: Path) -> bool:
-    """Return True if at least one markdown doc exists under ``<cwd>/Pipeline``."""
+    """Return True if at least one non-README markdown doc exists under ``<cwd>/Pipeline``."""
     pipeline_dir = cwd / "Pipeline"
     if not pipeline_dir.is_dir():
         return False
-    return any(pipeline_dir.rglob("*.md"))
+    return any(p.relative_to(pipeline_dir).as_posix() != "README.md" for p in pipeline_dir.rglob("*.md"))
 
 
 def load_code_dirs(cwd: Path) -> tuple[str, ...]:

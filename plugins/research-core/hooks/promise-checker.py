@@ -58,6 +58,41 @@ def resolve_cwd(payload: dict[str, Any]) -> Path:
     return Path(os.getcwd())
 
 
+READONLY_CMD_PREFIXES = (
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "rg",
+    "find",
+    "wc",
+    "pwd",
+    "which",
+    "echo",
+    "git status",
+    "git log",
+    "git diff",
+    "git branch",
+    "git show",
+)
+
+
+def is_mutating_command(call: dict[str, Any]) -> bool:
+    """Return True if a ``run_command`` call is not obviously read-only."""
+    args = call.get("args")
+    if not isinstance(args, dict):
+        return False
+    cmd = args.get("CommandLine")
+    if not isinstance(cmd, str) or not cmd.strip():
+        return False
+    stripped = cmd.strip()
+    for prefix in READONLY_CMD_PREFIXES:
+        if stripped == prefix or stripped.startswith(prefix + " "):
+            return False
+    return True
+
+
 def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:
     """Return ``(first_promise_phrase, wrote_file_in_turn)`` for the latest turn."""
     path = Path(transcript_path)
@@ -92,7 +127,10 @@ def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:
         tool_calls = entry.get("tool_calls")
         if isinstance(tool_calls, list):
             for call in tool_calls:
-                if isinstance(call, dict) and call.get("name") in WRITE_TOOLS:
+                if not isinstance(call, dict):
+                    continue
+                name = call.get("name")
+                if name in WRITE_TOOLS or (name == "run_command" and is_mutating_command(call)):
                     wrote_file = True
 
     combined = "\n".join(texts)

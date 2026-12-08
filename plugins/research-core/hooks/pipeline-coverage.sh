@@ -1,33 +1,26 @@
 #!/bin/bash
-# pipeline-coverage.sh — on-demand coverage check for the Pipeline workflow.
+# pipeline-coverage.sh -- on-demand coverage check for the Pipeline workflow.
 #
-# Answers "does every main code have a Pipeline/ doc, and does every doc still point
-# at a real code?" Prints a table of  main code -> pipeline doc  (present / MISSING),
-# and flags orphan docs (a Pipeline file whose code is gone). Run from the repo root:
-#     bash plugins/research-core/hooks/pipeline-coverage.sh
-#
-# This is NOT a git/PostToolUse hook — run it yourself when you want a coverage report
-# (e.g. after adding a code). Early in a project it will simply report "no pipeline docs
-# yet" and not nag: you adopt the workflow only when a code grows big enough to warrant it.
-#
-# --- CONFIGURE: the map of main code -> its pipeline doc --------------------------
-# One "code<TAB>doc" line per MAIN code (the notebooks / engines the project depends
-# on — NOT scratch scripts). Fill this in as you write pipeline docs. Examples:
-#   numerics/main.wb	Pipeline/main/README.md
-#   numerics/engine.m	Pipeline/engine.md
-MAP=$(cat <<'EOF'
-EOF
-)
-# ---------------------------------------------------------------------------------
+# Reads tab-separated `code<TAB>doc` entries from `.agents/pipeline-map.tsv` in the
+# project root (ignoring blank lines and `#` comments) and compares against Pipeline/.
+# Run from the project root:
+#     bash /path/to/plugins/research-core/hooks/pipeline-coverage.sh
 
 set -uo pipefail
 cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
 
-# If neither the MAP nor any pipeline docs exist yet, say so and stop (no nagging).
-if [ -z "$(printf '%s' "$MAP" | tr -d '[:space:]')" ] && [ -z "$(find Pipeline -name '*.md' -type f 2>/dev/null | head -1)" ]; then
-  echo "No pipeline docs yet, and the coverage MAP is empty."
-  echo "Adopt the workflow when a code grows too big to hold in context: /write-pipeline it,"
-  echo "then add a 'code<TAB>doc' line to the MAP at the top of this script."
+MAP_FILE=".agents/pipeline-map.tsv"
+MAP=""
+if [ -f "$MAP_FILE" ]; then
+  MAP=$(grep -vE '^[[:space:]]*(#|$)' "$MAP_FILE" || true)
+fi
+
+REAL_DOCS=$(find Pipeline -name '*.md' -type f ! -path 'Pipeline/README.md' 2>/dev/null | sort || true)
+
+if [ -z "$(printf '%s' "$MAP" | tr -d '[:space:]')" ] && [ -z "$REAL_DOCS" ]; then
+  echo "No pipeline docs yet, and .agents/pipeline-map.tsv is empty or absent."
+  echo "Adopt the workflow when a code grows too big to hold in context: write-pipeline it,"
+  echo "then add a 'code<TAB>doc' line to .agents/pipeline-map.tsv."
   exit 0
 fi
 
@@ -42,16 +35,15 @@ while IFS=$'\t' read -r code doc; do
 done <<< "$MAP"
 
 echo ""
-echo "=== Orphan pipeline docs (doc present, code not in MAP) ==="
-# Pipeline/*.md files not referenced as a doc above (informational).
+echo "=== Orphan pipeline docs (doc present, code not in .agents/pipeline-map.tsv) ==="
 comm -23 \
-  <(find Pipeline -name '*.md' 2>/dev/null | sort) \
-  <(printf '%s\n' "$MAP" | cut -f2 | sort -u) \
+  <(printf '%s\n' "$REAL_DOCS" | sed '/^$/d') \
+  <(printf '%s\n' "$MAP" | cut -f2 | sed '/^$/d' | sort -u) \
   | sed 's/^/  (unmapped) /' || true
 
 echo ""
 if [ "$missing" -gt 0 ]; then
-  echo "RESULT: $missing main code(s) WITHOUT a pipeline — run /write-pipeline for each."
+  echo "RESULT: $missing main code(s) WITHOUT a pipeline -- run write-pipeline for each."
   exit 1
 else
   echo "RESULT: all mapped main codes have a pipeline."
