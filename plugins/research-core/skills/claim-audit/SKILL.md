@@ -37,10 +37,17 @@ labels, and bodies whose shape may be true for every input. It is a **pre-filter
 verdict**; it cannot read mathematics. A clean run means no cheap tell fired, never that the
 labels are honest. Steps 1-3 are the actual audit and are not optional when Step 0 is quiet.
 
-It needs your checks to carry labels: `gate("short neutral description", <expression>)` or
-`gate["short neutral description", <expression>]` in Wolfram. Read section **[0] PARSE SANITY**
-first. If it reports **PARSE MISMATCH**, it silently dropped call sites. If it reports
-**PARSED ZERO LABELLED CHECKS**, it did not run; do not report it as clean.
+It needs your checks to carry labels: `gate("short neutral description", <expression>)`.
+In Python, a 3-line helper is enough:
+
+```python
+def gate(label: str, ok: bool) -> None:
+    print(f"{'PASS' if ok else 'FAIL'}: {label}")
+    assert ok, label
+```
+
+Read section **[0] PARSE SANITY** first. If it reports **PARSE MISMATCH**, it silently dropped
+call sites. If it reports **PARSED ZERO LABELLED CHECKS**, it did not run; do not report it as clean.
 
 ## Step 1: the computed-object ledger (load-bearing)
 

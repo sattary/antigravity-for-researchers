@@ -23,8 +23,8 @@ reference). `AGENTS.md` holds the conventions and the running status.
 
 | Code | Role | Pipeline file |
 |---|---|---|
-| _e.g._ `numerics/main.wb` | one-line role | [`main/`](main/README.md) (nested if large) |
-| _e.g._ `numerics/engine.m` | one-line role | [`engine.md`](engine.md) |
+| _e.g._ `numerics/main.ipynb` | one-line role | [`main/`](main/README.md) (nested if large) |
+| _e.g._ `numerics/engine.py` | one-line role | [`engine.md`](engine.md) |
 
 ---
 
@@ -36,5 +36,4 @@ reference). `AGENTS.md` holds the conventions and the running status.
   conventions; never paste large code blocks or generated numeric output — they rot.
 - **The code is ground truth.** A pipeline file is a *map of intent*; when it and the code
   disagree, the doc is (usually) what's wrong — fix it with `/check-pipeline`.
-- For notebooks, cell numbers are the **0-based cell index**; keep any `.wb`/`.nb` mirror
-  in sync.
+- For notebooks, cell numbers are the **0-based cell index**.

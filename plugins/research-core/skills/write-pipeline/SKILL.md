@@ -17,12 +17,12 @@ notebook or multi-pass engine).
 **1. Make the code readable.** Dump notebooks using [dump_code.py](./dump_code.py) from `<skill-dir>`:
 
 ```bash
-python3 <skill-dir>/dump_code.py "$SCRATCH" "path/to/<target>.wb"
+python3 <skill-dir>/dump_code.py "$SCRATCH" "path/to/<target>.ipynb"
 ```
 
-`$SCRATCH` is a scratch directory (e.g., `/tmp/pipeline_dump`). For `.wb` / `.ipynb`, this
+`$SCRATCH` is a scratch directory (e.g., `/tmp/pipeline_dump`). For `.ipynb`, this
 writes `<base>.outline.txt` (one line per cell) and `<base>.full.txt`. Read the outline first,
-then read the full dump for load-bearing cells. Plain source files (`.py`, `.m`, `.wls`)
+then read the full dump for load-bearing cells. Plain source files (`.py`, `.jl`, `.c`, etc.)
 can be read directly with `read_file`.
 
 **2. Learn the intent from authoritative notes.** Grep `workbook.tex` for the sections

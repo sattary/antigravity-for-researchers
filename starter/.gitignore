@@ -27,16 +27,9 @@ numerics/run.log
 numerics/generated/
 figures/generated/
 
-# --- Wolfram / Mathematica scratch ---
-.cache_*.mx
-numerics/img/
-
 # --- macOS / editor ---
 .DS_Store
-# Ignore personal VS Code state, but DO track the shared word-wrap settings that ship
-# with this toolkit (notebook cells; see docs/wolfbook-notebook-ux.md).
-.vscode/*
-!.vscode/settings.json
+.vscode/
 
 # --- Antigravity: personal overrides (keep shared .agents/plugins.json, protected-paths.txt, AGENTS.md tracked) ---
 .agents/local/

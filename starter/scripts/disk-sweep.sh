@@ -102,10 +102,7 @@ disk-sweep.sh [--apply] [--days N] [--only sect,sect]
 Sections:
   latex-aux         gitignored LaTeX aux files (.aux .log .out .toc .bbl .blg .synctex.gz)
   run-logs          gitignored *.log run artifacts older than --days
-  engine-scratch    gitignored generated data (*.mx *.wdx *.npy *.npz) older than --days
-  wolfram-docs      Mathematica doc paclets for NON-current versions        [macOS]
-  wolfram-temp      stale .paclet downloads in Paclets/Temporary            [macOS]
-  wolfram-chatbook  Chatbook vector DBs                    [opt-in: only when named]
+  engine-scratch    gitignored generated data (*.npy *.npz *.h5 *.pkl) older than --days
   dupes             REPORT ONLY: large duplicate-sized files (never deletes)
 
 Env: DISK_SWEEP_PROJECTS (colon-separated repos) · DISK_SWEEP_KEEP_RE (paths that are
@@ -123,7 +120,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-OPT_IN="wolfram-chatbook"     # sections that run only when explicitly named
+OPT_IN=""     # sections that run only when explicitly named
 
 want() {
   local s="$1"
@@ -206,43 +203,8 @@ fi
 if want engine-scratch; then
   section "engine-scratch — gitignored generated data older than ${DAYS}d"
   echo "  (only files your .gitignore already marks disposable — commit anything precious)"
-  sweep_all 1 '*.mx' '*.wdx' '*.npy' '*.npz'
+  sweep_all 1 '*.npy' '*.npz' '*.h5' '*.pkl'
   [ "$HIT" = 0 ] && echo "  nothing older than ${DAYS}d"
-fi
-
-if want wolfram-docs; then
-  section "wolfram-docs — doc paclets for non-current Mathematica versions"
-  REPO="$HOME/Library/Wolfram/Paclets/Repository"
-  CUR=$(defaults read /Applications/Wolfram.app/Contents/Info.plist \
-          CFBundleShortVersionString 2>/dev/null | cut -d. -f1,2)
-  if [ -z "$CUR" ]; then echo "  SKIP: could not read the installed Wolfram version (macOS only)"
-  elif [ ! -d "$REPO" ]; then echo "  SKIP: no paclet repository"
-  else
-    echo "  installed version: $CUR — keeping its docs, removing older"
-    found=0
-    for d in "$REPO"/SystemDocsUpdate*-*; do
-      [ -d "$d" ] || continue
-      v=$(basename "$d" | sed 's/.*-//' | cut -d. -f1,2)
-      [ "$v" != "$CUR" ] && { remove "$d" "(v$v)"; found=1; }
-    done
-    [ "$found" = 0 ] && echo "  nothing stale"
-  fi
-fi
-
-if want wolfram-temp; then
-  section "wolfram-temp — stale .paclet downloads"
-  TMPD="$HOME/Library/Wolfram/Paclets/Temporary"
-  if [ -d "$TMPD" ]; then
-    n=0
-    while IFS= read -r f; do remove "$f"; n=$((n+1)); done \
-      < <(find "$TMPD" -type f -name '*.paclet' -mtime "+$DAYS" 2>/dev/null)
-    [ "$n" = 0 ] && echo "  nothing older than ${DAYS}d"
-  else echo "  SKIP: no Temporary dir"; fi
-fi
-
-if want wolfram-chatbook; then
-  section "wolfram-chatbook — Chatbook vector databases (regenerated on demand)"
-  remove "$HOME/Library/Wolfram/Objects/Chatbook/VectorDatabases"
 fi
 
 if want dupes; then

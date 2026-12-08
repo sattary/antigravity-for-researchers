@@ -27,10 +27,8 @@ Otherwise stop and recommend `check-pipeline` instead.
    - **LOW** (apply, then validate): comments, dead code, pure refactor or identical-output optimization.
    - **HIGH** (preview diff and get explicit user approval first): core math, conventions/truncations,
      or shared definitions. Never overwrite `.agents/protected-paths.txt` artifacts or cached truth tables.
-4. **Apply with the right tool:**
-   - If open in a live-kernel editor via MCP (e.g. Wolfbook MCP), use that MCP's edit tools rather than
-     raw `write_file`/`edit_file`. Otherwise use `edit_file` or `write_file`.
-   - Keep mirrored pairs (e.g. `.wb` and `.nb`) in sync.
+4. **Apply edits:**
+   - Edit source files with `edit_file` or `write_file` (or notebook tools when editing `.ipynb`).
 5. **Validate (`run_command`):**
    - Re-run edited functions/cells and read any error banner.
    - Re-run a known-good control case; revert immediately if it breaks.
