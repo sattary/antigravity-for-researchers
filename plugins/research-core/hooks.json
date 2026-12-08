@@ -1,0 +1,55 @@
+{
+  "safety-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/safety-guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "pipeline-guard": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/pipeline-guard.py --record",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/pipeline-guard.py --consume",
+        "timeout": 10
+      }
+    ]
+  },
+  "context-checkpoint": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/context-checkpoint.py",
+        "timeout": 10
+      }
+    ]
+  },
+  "promise-checker": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/promise-checker.py",
+        "timeout": 15
+      }
+    ]
+  }
+}

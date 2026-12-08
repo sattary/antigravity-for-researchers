@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Stop hook detecting performative persistence promises and handoff lint failures.
+
+Reads the Antigravity JSONL transcript at ``transcriptPath`` for the current turn
+(entries after the last ``USER_INPUT``), avoids loops via ``continuationActive``,
+and runs ``handoff/hx.sh lint`` when a project uses the two-agent mailbox.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any, Optional
+
+WRITE_TOOLS = frozenset(
+    {
+        "write_file",
+        "edit_file",
+        "write_to_file",
+        "replace_file_content",
+        "multi_replace_file_content",
+    }
+)
+
+PROMISE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(re.escape(phrase), re.IGNORECASE)
+    for phrase in (
+        "I'll remember",
+        "I've noted",
+        "I've saved",
+        "I've recorded",
+        "I'll note",
+        "I've logged",
+        "noted that",
+        "I'll keep that in mind",
+        "I've updated",
+        "I've added that",
+        "saved to memory",
+        "I've made a note",
+    )
+)
+
+
+def resolve_cwd(payload: dict[str, Any]) -> Path:
+    """Resolve the agent's workspace directory from hook payload."""
+    cwd = payload.get("cwd")
+    if isinstance(cwd, str) and cwd.strip():
+        return Path(cwd)
+    workspace_paths = payload.get("workspacePaths")
+    if isinstance(workspace_paths, list) and workspace_paths:
+        first = workspace_paths[0]
+        if isinstance(first, str) and first.strip():
+            return Path(first)
+    return Path(os.getcwd())
+
+
+def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:
+    """Return ``(first_promise_phrase, wrote_file_in_turn)`` for the latest turn."""
+    path = Path(transcript_path)
+    if not path.is_file():
+        return (None, False)
+
+    entries: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                entries.append(obj)
+        except json.JSONDecodeError:
+            continue
+
+    last_user_idx = -1
+    for idx, entry in enumerate(entries):
+        if entry.get("type") == "USER_INPUT":
+            last_user_idx = idx
+    turn_entries = entries[last_user_idx + 1 :] if last_user_idx >= 0 else entries
+
+    texts: list[str] = []
+    wrote_file = False
+    for entry in turn_entries:
+        if entry.get("type") != "PLANNER_RESPONSE":
+            continue
+        content = entry.get("content")
+        if isinstance(content, str) and content:
+            texts.append(content)
+        tool_calls = entry.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if isinstance(call, dict) and call.get("name") in WRITE_TOOLS:
+                    wrote_file = True
+
+    combined = "\n".join(texts)
+    for regex in PROMISE_PATTERNS:
+        match = regex.search(combined)
+        if match:
+            return (match.group(0), wrote_file)
+    return (None, wrote_file)
+
+
+def check_handoff_lint(cwd: Path) -> str:
+    """Run ``handoff/hx.sh lint`` if present and return failure summary or empty string."""
+    hx = cwd / "handoff" / "hx.sh"
+    if not hx.is_file():
+        return ""
+    try:
+        proc = subprocess.run(
+            ["bash", "handoff/hx.sh", "lint"],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except Exception:
+        return ""
+    output = (proc.stdout or "") + (proc.stderr or "")
+    if "FAIL" in output or proc.returncode != 0:
+        return output.strip()
+    return ""
+
+
+def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
+    """Evaluate Stop hook payload and return ``continue`` or ``{}``."""
+    if payload.get("continuationActive") is True:
+        return {}
+    if payload.get("terminationReason") != "NO_TOOL_CALL":
+        return {}
+
+    notes: list[str] = []
+    transcript_path = payload.get("transcriptPath")
+    if isinstance(transcript_path, str) and transcript_path.strip():
+        promise_hit, wrote_file = inspect_current_turn(transcript_path)
+        if promise_hit and not wrote_file:
+            notes.append(
+                f"You wrote '{promise_hit}' without editing or writing a file in this turn. "
+                "Write the note to BUGS.md, AGENTS.md, or next-session-prompts.md before finishing."
+            )
+
+    hx_fail = check_handoff_lint(resolve_cwd(payload))
+    if hx_fail:
+        notes.append(f"handoff/hx.sh lint reported issues:\n{hx_fail}")
+
+    if notes:
+        return {"decision": "continue", "reason": "\n\n".join(notes)}
+    return {}
+
+
+def main() -> int:
+    """Read Stop hook stdin JSON and print strict camelCase decision JSON."""
+    try:
+        raw = sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+    except Exception:
+        print("{}")
+        return 0
+
+    print(json.dumps(evaluate_hook(payload)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
