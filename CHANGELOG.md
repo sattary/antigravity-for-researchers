@@ -1,17 +1,26 @@
 # Changelog
 
-Notable, user-facing changes to this toolkit. This is a curated list of the
-updates worth knowing about — not every commit (see the git history for that).
-Useful for deciding whether to re-copy anything from `starter/` into a project
-you set up from an earlier version.
+Notable, user-facing changes to this toolkit.
 
-Versioning is primarily calendar-based (`vYYYY.MM`): this is a guide and a copy-in
-starter pack, not a linked library, so there is no API to break — the calendar tag
-answers "how current is my copy?". Alongside it each release also carries a semantic
-version (`MAJOR.MINOR.PATCH`): **PATCH** for a fix or clarification, **MINOR** for a new
-skill/tool/guide section, **MAJOR** only if an update would break an existing setup (force
-a re-copy to keep working). So the SemVer answers the other question — "how much changed,
-and did anything break?" Nothing has forced a major bump yet, so we are still on `1.x`.
+## Antigravity Port (`sattary/claude-for-researchers`) -- 2026-12-08
+
+Ported the research workflow toolkit from Claude Code to Google Antigravity (`agy` CLI, IDE, and Antigravity 2.0) while preserving upstream attribution to `Mexregkan/claude-for-researchers`.
+
+### Added
+- **`plugins/research-core/`**: Native Antigravity plugin packaging `plugin.json`, `hooks.json`, Python 3 lifecycle hooks (`safety-guard.py`, `pipeline-guard.py`, `context-checkpoint.py`, `promise-checker.py`), `pipeline-coverage.sh`, and 13 core research skills with embedded read-only subagent rubrics.
+- **`plugins/wolfram-overleaf/`**: Opt-in Antigravity plugin (`disabled: true` by default) packaging `reap-wolfram-hook.sh` and the Mathematica/Wolfbook and Overleaf skills.
+- **New core skills**: `session-checkpoint` (replaces Claude Code's missing `PreCompact` hook), `round-planner`, and `safe-commit`.
+- **`tests/test_hooks.py`**: Stdlib `unittest` suite validating plugin/hook schemas, hook stdin/stdout protojson contracts, `SKILL.md` frontmatter, `AGENTS.md` size cap, and `scripts/bootstrap.sh` end-to-end scaffolding.
+
+### Changed
+- **Lean `starter/` layout**: Replaced `starter/CLAUDE.md` and `starter/.claude/` with `starter/AGENTS.md`, `starter/.agents/plugins.json`, and `starter/.agents/protected-paths.txt`. Updated `starter/handoff/hx.sh` and `handoff/README.md` to support the `antigravity` identity alongside `claude` and `codex`.
+- **`doc_lint.sh` and `selftest.sh`**: Extended agent-guide detection to `AGENTS.md` and `GEMINI.md` with regression tests.
+- **`scripts/bootstrap.sh`**: Scaffolds lean per-project files, wires `.agents/plugins.json` to the `plugins/` directory, and targets `sattary/claude-for-researchers`.
+- **`README.md`**: Rewritten for the Antigravity architecture and verification workflow.
+
+---
+
+Notable, user-facing changes to the upstream toolkit (`Mexregkan/claude-for-researchers`):
 
 ## v2026.09 · v1.18.0 — 2026-09-03
 
