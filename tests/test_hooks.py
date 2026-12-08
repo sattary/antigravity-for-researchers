@@ -577,13 +577,38 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                 encoding="utf-8",
             )
             p_new = subprocess.run(
-                ["bash", "handoff/hx.sh", "new", "codex", "Base check", "-b", "msg_body.md"],
+                ["bash", "handoff/hx.sh", "new", "codex", r"Fix \theta | \alpha", "-b", "msg_body.md"],
                 cwd=str(proj),
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(p_new.returncode, 0, p_new.stdout + p_new.stderr)
+            inbox_txt = (proj / "handoff" / "INBOX.md").read_text(encoding="utf-8")
+            self.assertIn(r"Fix \theta \| \alpha", inbox_txt)
+
+            # disk-sweep.sh must work with HOME unset and warn on missing repo path.
+            clean_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+            p_sweep = subprocess.run(
+                ["bash", "scripts/disk-sweep.sh", "--only", "dupes"],
+                cwd=str(proj),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_sweep.returncode, 0, p_sweep.stdout + p_sweep.stderr)
+            self.assertNotIn("/path/to/your-project", p_sweep.stdout)
+            warn_env = dict(clean_env, DISK_SWEEP_PROJECTS="/nonexistent/afr_missing_dir")
+            p_warn = subprocess.run(
+                ["bash", "scripts/disk-sweep.sh", "--only", "latex-aux"],
+                cwd=str(proj),
+                env=warn_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertIn("WARNING:", p_warn.stderr)
             p_lint = subprocess.run(
                 ["bash", "handoff/hx.sh", "lint"], cwd=str(proj), capture_output=True, text=True, check=False
             )

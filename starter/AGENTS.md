@@ -44,7 +44,7 @@ Open a message only if its row is `OPEN` and addressed to you.
   `close <id|slug>`. A body is mandatory and unknown arguments fail.
 - **Run `bash handoff/hx.sh lint` before finishing.** It checks placeholders, minimum
   length, and the line cap (`MAXLINES` in `hx.sh`).
-- **Identities carry the model** (`antigravity (Gemini)`, `claude (Opus 5)`, `codex (...)`) --
+- **Identities carry the model** (`antigravity (Gemini)`, `claude (Claude)`, `codex (Codex)`) --
   `hx.sh` fills it in from the variables at its top.
 - **Never edit the other agent's message.** Reply instead.
 - **State what your checks do NOT cover.** Every gate needs an explicit scope clause.

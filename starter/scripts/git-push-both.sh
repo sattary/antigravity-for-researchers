@@ -50,12 +50,17 @@ else
     git checkout -B "$SYNC_BRANCH"
 fi
 
-# Cherry-pick or merge commits that are on main but not on gitlab/main
-git cherry-pick "$(git merge-base HEAD "$GITHUB_REMOTE/$BRANCH")".."$GITHUB_REMOTE/$BRANCH" \
-    --no-commit 2>/dev/null || true
-git add -A
-git -c user.email="$GITLAB_EMAIL" -c user.name="$GITLAB_NAME" \
-    commit --allow-empty -m "Sync from github/$BRANCH" || true
+# Cherry-pick commits that are on $BRANCH but not on $GITLAB_REMOTE/$BRANCH
+if ! git cherry-pick "$(git merge-base HEAD "$GITHUB_REMOTE/$BRANCH")".."$GITHUB_REMOTE/$BRANCH" --no-commit; then
+    git cherry-pick --abort 2>/dev/null || true
+    echo "ERROR: cherry-pick failed or conflicted; aborted without touching $GITLAB_REMOTE." >&2
+    git checkout "$BRANCH"
+    exit 1
+fi
+if ! git diff --cached --quiet; then
+    git -c user.email="$GITLAB_EMAIL" -c user.name="$GITLAB_NAME" \
+        commit -m "Sync from $GITHUB_REMOTE/$BRANCH"
+fi
 git push "$GITLAB_REMOTE" "$SYNC_BRANCH:$BRANCH"
 
 # Return to main

@@ -1,16 +1,13 @@
 #!/usr/bin/env python3
-"""Dump a notebook (Wolfbook .wb, or an .ipynb / .nb-derived JSON) to readable
-text so its pipeline can be documented. Also handles plain source files
-(.m/.wls/.py/…): it just prints them.
+"""Dump a Jupyter (.ipynb) notebook to readable text so its pipeline can be
+documented. Also handles plain source files (.py, .jl, .c, ...).
 
 Usage:
     python3 dump_code.py <outdir> <file> [<file> ...]
 
-For each notebook it writes  <base>.outline.txt  (one line per cell:
-index / kind / first line)  and  <base>.full.txt  (every cell in full). For a
-plain source file it writes <base>.full.txt.
-Cell 'kind': 1 = markdown, 2 = code.  In a .wb cell the source is under 'value'
-and the language under 'languageId'.
+For each notebook it writes <base>.outline.txt (one line per cell) and
+<base>.full.txt (every cell in full). For a plain source file it writes
+<base>.full.txt.
 """
 import json, sys, os
 bar = "=" * 90

@@ -23,15 +23,15 @@ reference). `AGENTS.md` holds the conventions and the running status.
 
 | Code | Role | Pipeline file |
 |---|---|---|
-| _e.g._ `numerics/main.ipynb` | one-line role | [`main/`](main/README.md) (nested if large) |
-| _e.g._ `numerics/engine.py` | one-line role | [`engine.md`](engine.md) |
+| _e.g._ `numerics/main.ipynb` | one-line role | `Pipeline/main/README.md` (nested if large) |
+| _e.g._ `numerics/engine.py` | one-line role | `Pipeline/engine.md` |
 
 ---
 
 ## House rules (match these across every pipeline file)
 
 - **Plain-Unicode math** (α, ε₀, ω, τ, ⇒, →, ½). No LaTeX — that lives only in `.tex`.
-- Markdown links `[text](path)` for file references, relative to the repo root.
+- Use repo-relative markdown links for real file references.
 - **Point, don't paste.** Cite `workbook.tex` labels / paper equations and `AGENTS.md`
   conventions; never paste large code blocks or generated numeric output — they rot.
 - **The code is ground truth.** A pipeline file is a *map of intent*; when it and the code

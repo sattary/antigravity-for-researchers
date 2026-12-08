@@ -39,8 +39,8 @@ resolve_path() { case "$1" in /*) echo "$1" ;; *) echo "$ORIGIN_PWD/$1" ;; esac;
 # written as "<key> (<model>)".  The KEY (first word) is what routing matches
 # on; the parenthesised model is for humans. Change a model in ONE place here.
 ANTIGRAVITY_MODEL="${HX_ANTIGRAVITY_MODEL:-Gemini}"
-CLAUDE_MODEL="${HX_CLAUDE_MODEL:-Opus 5}"
-CODEX_MODEL="${HX_CODEX_MODEL:-ChatGPT Sol 5.6}"
+CLAUDE_MODEL="${HX_CLAUDE_MODEL:-Claude}"
+CODEX_MODEL="${HX_CODEX_MODEL:-Codex}"
 
 identity_of() {
   case "$1" in
@@ -207,11 +207,12 @@ cmd_lint() {
 }
 
 add_row() {  # $1=id $2=from-key $3=to-key $4=subject -- insert ABOVE the HX:ROWS marker
-  row=$(printf '| %s | %s -> %s | OPEN | %s |' "$1" "$(identity_of "$2")" "$(identity_of "$3")" "$4")
+  subj=$(printf '%s' "$4" | sed 's/|/\\|/g')
+  row=$(printf '| %s | %s -> %s | OPEN | %s |' "$1" "$(identity_of "$2")" "$(identity_of "$3")" "$subj")
   tmp=$(mktemp)
   # write BACK into INBOX.md rather than mv-ing the temp file over it: mktemp
   # creates mode 600, and a mv would silently make the index owner-only.
-  awk -v r="$row" '/^<!-- HX:ROWS/ { print r } { print }' "$INBOX" > "$tmp" \
+  ROW="$row" awk '/^<!-- HX:ROWS/ { print ENVIRON["ROW"] } { print }' "$INBOX" > "$tmp" \
     && cat "$tmp" > "$INBOX"
   rm -f "$tmp"
 }
@@ -312,7 +313,8 @@ cmd_close() {
   files=$(thread_files "$slug")
   [ -z "$files" ] && { echo "no open messages in thread '$slug'"; exit 1; }
   n=0
-  for g in $files; do
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
     tid=$(field "$g" ID)
     sed -i '' 's/^STATUS: .*/STATUS: CLOSED/' "$g" 2>/dev/null || sed -i 's/^STATUS: .*/STATUS: CLOSED/' "$g"
     git mv "$g" archive/ 2>/dev/null || mv "$g" archive/
@@ -320,7 +322,7 @@ cmd_close() {
     tmp=$(mktemp); grep -v "^| ${tid} " "$INBOX" > "$tmp" && cat "$tmp" > "$INBOX"
     rm -f "$tmp"
     n=$((n + 1))
-  done
+  done <<< "$files"
   echo "closed thread '$slug' ($n message(s) archived); all its INBOX rows removed."
   echo "  Now add a one-line outcome to the 'Closed threads' table in INBOX.md."
 }
@@ -330,10 +332,11 @@ cmd_thread() {
   echo "== thread '$slug' =="
   files=$(thread_files "$slug")
   [ -z "$files" ] && { echo "  (no open messages; check archive/)"; return 0; }
-  for g in $files; do
+  while IFS= read -r g; do
+    [ -n "$g" ] || continue
     printf '  %s  %-26s -> %-26s  %s\n' "$(field "$g" ID)" "$(field "$g" FROM)" \
       "$(field "$g" TO)" "$(field "$g" SUBJECT)"
-  done
+  done <<< "$files"
 }
 
 case "${1:-list}" in

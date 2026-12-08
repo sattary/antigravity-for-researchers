@@ -44,8 +44,7 @@ set -uo pipefail
 
 # ── FILL THIS IN: the git repos to sweep (absolute paths; list nested repos separately) ──
 PROJECTS=(
-  "$HOME/path/to/your-project"
-  # "$HOME/path/to/your-project/nested-repo"
+  "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 )
 # Override without editing the file: DISK_SWEEP_PROJECTS="/a:/b" disk-sweep.sh
 if [ -n "${DISK_SWEEP_PROJECTS:-}" ]; then
@@ -179,7 +178,10 @@ sweep_all() {
   local mt=$1; shift
   HIT=0
   for repo in "${PROJECTS[@]}"; do
-    [ -d "$repo" ] || continue
+    if [ ! -d "$repo" ]; then
+      echo "  WARNING: skipping missing repo path: $repo" >&2
+      continue
+    fi
     for g in "$@"; do
       if [ "$mt" = 1 ]; then sweep_repo "$repo" "$g" -mtime "+$DAYS"; else sweep_repo "$repo" "$g"; fi
       [ "$SWEPT" -gt 0 ] && HIT=1

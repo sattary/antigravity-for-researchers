@@ -32,7 +32,7 @@ documenting this code, and skim `brief.tex` and `AGENTS.md § Conventions`.
 
 **4. Write `Pipeline/<name>.md`** (or `Pipeline/<name>/README.md` + stage files):
 
-```markdown
+````markdown
 # `<code>` -- one-line role
 
 - Code: path/to/<file> (+ any mirror). Dev/driver scripts: ...
@@ -42,9 +42,9 @@ documenting this code, and skim `brief.tex` and `AGENTS.md § Conventions`.
 2-4 sentences: what it computes and why it exists.
 
 ## Pipeline
-​```text
+```text
 input --step--> intermediate --step--> output
-​```
+```
 
 ## Key symbols
 | Symbol | Cell / Line | Role |
@@ -55,7 +55,7 @@ Bullet non-obvious traps, pointing to `workbook.tex` labels or `BUGS.md` entries
 
 ## Inputs / outputs
 - In: ...   Out: ...
-```
+````
 
 ## House rules
 

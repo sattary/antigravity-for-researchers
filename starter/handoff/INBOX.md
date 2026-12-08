@@ -4,8 +4,8 @@
 message. Open a message only if its row is `OPEN` and addressed to you.
 Protocol: `handoff/README.md` (read once). Helper: `bash handoff/hx.sh list`.
 
-Identities carry the **model**, not just the CLI -- `antigravity (Gemini)`, `claude (Opus 5)`,
-`codex (ChatGPT Sol 5.6)` -- because the model is what tells a later reader how
+Identities carry the **model**, not just the CLI -- `antigravity (Gemini)`, `claude (Claude)`,
+`codex (Codex)` -- because the model is what tells a later reader how
 much weight a claim deserves. The **first word is the routing key**; `hx.sh`
 fills in the model from the variables at its top, so never hand-type an
 identity, and when you switch model edit it there only.
