@@ -1,16 +1,16 @@
 # next-session-prompts.md
 
 <!--
-PURPOSE: Session continuity across Claude Code conversations.
+PURPOSE: Session continuity across Antigravity conversations.
 
 HOW TO USE:
 - TOP SECTION: Keep the 1-3 most important upcoming tasks here, written as
-  self-contained prompts you can paste into a new Claude session.
+  self-contained prompts you can paste into a new Antigravity session.
   Good prompts include: the goal, why it matters, what's already known,
   what success looks like, and which file/section to edit.
 
 - DONE LOG: Move completed tasks here with a date and a one-line result.
-  This is the durable project record. CLAUDE.md is the current-state snapshot.
+  This is the durable project record. AGENTS.md is the current-state snapshot.
 
 DISCIPLINE: Before ending each session, update the top section. Five minutes
 of writing now saves 30 minutes of re-orientation next session.
@@ -44,7 +44,7 @@ a specific sentence written?]
 ---
 
 ## Tooling reminders
-<!-- Anything Claude should check at session start: venv path, model to use, etc. -->
+<!-- Anything the agent should check at session start: venv path, model to use, etc. -->
 
 - Run scripts as: `numerics/venv/bin/python numerics/<script>.py`
 - Compile: `pdflatex -interaction=nonstopmode workbook.tex` (twice for TOC)

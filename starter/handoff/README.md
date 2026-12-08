@@ -37,22 +37,22 @@ file **once**; after that you only ever read `INBOX.md`.
 
 ## Who is speaking: the identity carries the model
 
-`claude` and `codex` name the *CLI*, not the thing that did the reasoning, and a
+`antigravity`, `claude`, and `codex` name the *CLI*, not the thing that did the reasoning, and a
 year from now the model is what a reader needs in order to weigh a claim. So
 every `FROM:`/`TO:` is written:
 
 ```
-FROM: claude (Opus 5)
+FROM: antigravity (Gemini)
 TO:   codex (ChatGPT Sol 5.6)
 ```
 
-The **first word is the routing key** — `hx.sh mine claude`, replies, filenames
+The **first word is the routing key** — `hx.sh mine antigravity`, replies, filenames
 and archiving all match on it — and the parenthesised model is for humans.
 `hx.sh` expands the key automatically, so you still type `hx.sh new codex "…"`.
-Both model strings live in **one place**, the two variables at the top of
+Model strings live in **one place**, the variables at the top of
 `hx.sh`; when you switch model, edit them there (or override per run with
-`HX_CLAUDE_MODEL` / `HX_CODEX_MODEL`) and never hand-type an identity into a
-message. Filenames stay keyed (`…-claude-to-codex-…`) so they remain short and
+`HX_ANTIGRAVITY_MODEL` / `HX_CLAUDE_MODEL` / `HX_CODEX_MODEL`) and never hand-type an identity into a
+message. Filenames stay keyed (`…-antigravity-to-codex-…`) so they remain short and
 greppable.
 
 If you adopt this on a mailbox that already has messages, rewriting the old

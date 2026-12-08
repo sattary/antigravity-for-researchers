@@ -13,7 +13,7 @@ main codes are large and multi-pass, and these files are the map.
 
 For the *why* behind every step, the authority is your working notes (`workbook.tex`; grep
 its `\label`s — each pipeline file cites the sections it implements) and `brief.tex` (short
-reference). `CLAUDE.md` holds the conventions and the running status.
+reference). `AGENTS.md` holds the conventions and the running status.
 
 ---
 
@@ -32,8 +32,8 @@ reference). `CLAUDE.md` holds the conventions and the running status.
 
 - **Plain-Unicode math** (α, ε₀, ω, τ, ⇒, →, ½). No LaTeX — that lives only in `.tex`.
 - Markdown links `[text](path)` for file references, relative to the repo root.
-- **Point, don't paste.** Cite `workbook.tex` labels / paper equations and `CLAUDE.md`
-  memory slugs; never paste large code blocks or generated numeric output — they rot.
+- **Point, don't paste.** Cite `workbook.tex` labels / paper equations and `AGENTS.md`
+  conventions; never paste large code blocks or generated numeric output — they rot.
 - **The code is ground truth.** A pipeline file is a *map of intent*; when it and the code
   disagree, the doc is (usually) what's wrong — fix it with `/check-pipeline`.
 - For notebooks, cell numbers are the **0-based cell index**; keep any `.wb`/`.nb` mirror

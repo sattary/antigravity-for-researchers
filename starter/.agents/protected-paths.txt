@@ -1,0 +1,6 @@
+# Protected artifact globs enforced by the research-core safety-guard PreToolUse hook.
+# Any write_file or edit_file matching a pattern below is denied.
+# Uncomment or add your own irreplaceable data paths:
+#
+# data/ground-truth/**
+# numerics/validated-states/**

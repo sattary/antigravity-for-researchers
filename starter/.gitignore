@@ -38,9 +38,8 @@ numerics/img/
 .vscode/*
 !.vscode/settings.json
 
-# --- Claude Code: personal config (keep the SHARED .claude/ and CLAUDE.md tracked) ---
-# These are per-user overrides — never commit them to a shared project. The shared
-# .claude/settings.json, .claude/skills/, .claude/hooks/, and CLAUDE.md stay tracked.
-# See the "Group projects" section of the README.
-.claude/settings.local.json
-CLAUDE.local.md
+# --- Antigravity: personal overrides (keep shared .agents/plugins.json, protected-paths.txt, AGENTS.md tracked) ---
+.agents/local/
+.agents/snapshots/
+AGENTS.local.md
+GEMINI.local.md

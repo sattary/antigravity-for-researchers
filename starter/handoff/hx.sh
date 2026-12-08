@@ -38,24 +38,28 @@ resolve_path() { case "$1" in /*) echo "$1" ;; *) echo "$ORIGIN_PWD/$1" ;; esac;
 # reader needs in order to weigh a claim a year from now. So every FROM/TO is
 # written as "<key> (<model>)".  The KEY (first word) is what routing matches
 # on; the parenthesised model is for humans. Change a model in ONE place here.
+ANTIGRAVITY_MODEL="${HX_ANTIGRAVITY_MODEL:-Gemini}"
 CLAUDE_MODEL="${HX_CLAUDE_MODEL:-Opus 5}"
 CODEX_MODEL="${HX_CODEX_MODEL:-ChatGPT Sol 5.6}"
 
 identity_of() {
   case "$1" in
-    claude) echo "claude ($CLAUDE_MODEL)" ;;
-    codex)  echo "codex ($CODEX_MODEL)" ;;
-    *)      echo "$1" ;;
+    antigravity) echo "antigravity ($ANTIGRAVITY_MODEL)" ;;
+    claude)      echo "claude ($CLAUDE_MODEL)" ;;
+    codex)       echo "codex ($CODEX_MODEL)" ;;
+    *)           echo "$1" ;;
   esac
 }
 # first word of an identity -> the routing key ("claude (Opus 5)" -> "claude")
 agent_key() { echo "$1" | awk '{print $1}'; }
 
 # --- who am I talking to / as ------------------------------------------------
-# If the caller does not say, guess from the environment: Claude Code sets
-# CLAUDECODE=1. Otherwise assume codex. Override with HX_FROM=<name>.
+# If the caller does not say, guess from the environment: Antigravity sets
+# ANTIGRAVITY/AGY_CONVERSATION_ID, Claude Code sets CLAUDECODE=1. Otherwise codex.
+# Override with HX_FROM=<name>.
 whoami_agent() {
   if [ -n "${HX_FROM:-}" ]; then agent_key "$HX_FROM"
+  elif [ -n "${ANTIGRAVITY:-}${AGY_CONVERSATION_ID:-}" ]; then echo "antigravity"
   elif [ -n "${CLAUDECODE:-}" ]; then echo "claude"
   else echo "codex"; fi
 }
