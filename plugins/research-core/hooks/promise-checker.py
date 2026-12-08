@@ -78,8 +78,47 @@ READONLY_CMD_PREFIXES = (
 )
 
 
+PYTHON_WRITE_RE = re.compile(
+    r"\b(?:open|write_text|write_bytes|to_csv|savetxt|savez?|dump)\s*\(|"
+    r"\b(?:shutil\.(?:copy|move)|os\.(?:replace|rename))\b"
+)
+
+
+def has_output_redirect(command_line: str) -> bool:
+    """Return True if ``command_line`` has an unquoted file redirection or ``tee``."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command_line)
+    while i < n:
+        ch = command_line[i]
+        if ch == "\\" and not in_single:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single and not in_double and ch == ">":
+            j = i + 1
+            if j < n and command_line[j] == ">":
+                j += 1
+            if j < n and command_line[j] == "&":
+                i = j + 1
+                continue
+            rest = command_line[j:].lstrip()
+            if not rest.startswith("/dev/null"):
+                return True
+        i += 1
+    return bool(re.search(r"\|\s*tee\b", command_line))
+
+
 def is_mutating_command(call: dict[str, Any]) -> bool:
-    """Return True if a ``run_command`` call is not obviously read-only."""
+    """Return True if a ``run_command`` call appears to persist state to disk or git."""
     args = call.get("args")
     if not isinstance(args, dict):
         return False
@@ -87,6 +126,10 @@ def is_mutating_command(call: dict[str, Any]) -> bool:
     if not isinstance(cmd, str) or not cmd.strip():
         return False
     stripped = cmd.strip()
+    if has_output_redirect(stripped):
+        return True
+    if re.match(r"^(?:/\S*/)?python[0-9.]*\s+-c\b", stripped):
+        return bool(PYTHON_WRITE_RE.search(stripped))
     for prefix in READONLY_CMD_PREFIXES:
         if stripped == prefix or stripped.startswith(prefix + " "):
             return False

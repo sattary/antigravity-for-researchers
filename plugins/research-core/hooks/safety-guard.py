@@ -2,8 +2,9 @@
 """PreToolUse safety hook for Antigravity research workspaces.
 
 Enforces two invariants:
-1. Destructive or bulk-staging shell commands prompt via ``force_ask``.
-2. Edits to project-declared protected artifacts are blocked via ``deny``.
+1. Destructive or bulk-staging shell commands prompt via ``force_ask`` (including
+   ``$(...)``, backticks, and ``sh -c`` / ``bash -c`` wrappers).
+2. Edits or shell redirections targeting protected artifacts are blocked via ``deny``.
 """
 
 from __future__ import annotations
@@ -27,15 +28,17 @@ WRITE_TOOLS = frozenset(
 )
 
 DANGEROUS_EXECUTABLES = frozenset({"rm", "rmdir", "mv", "dd", "truncate", "sudo", "fdisk", "shred"})
+SHELL_EXECUTABLES = frozenset({"sh", "bash", "zsh", "dash"})
 WRAPPER_EXECUTABLES = frozenset({"command", "env", "nohup", "nice", "time"})
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+DOT_SLASH_RE = re.compile(r"^\./*$")
 
 # Fallback regexes used only when shlex cannot parse unbalanced shell quotes.
 FALLBACK_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("rm", re.compile(r"(?:^|[;&|(\s])(?:/\S*/)?rm\s+")),
     ("git reset --hard", re.compile(r"\bgit\s+reset\s+--hard\b")),
     ("git push --force/-f", re.compile(r"\bgit\s+push\b[^\n]*(?:\s-f\b|\s--force(?:-with-lease)?\b)")),
-    ("git add . / -A / --all", re.compile(r"\bgit\s+add\b[^\n]*(?:\s\.(?=\s|$|[;&|])|\s-A(?=\s|$|[;&|])|\s--all(?=\s|$|[;&|]))")),
+    ("git add . / ./ / -A / --all", re.compile(r"\bgit\s+add\b[^\n]*(?:\s\./*(?=\s|$|[;&|])|\s-A(?=\s|$|[;&|])|\s--all(?=\s|$|[;&|]))")),
 )
 
 
@@ -121,6 +124,126 @@ def load_protected_patterns(cwd: Path) -> list[str]:
     return patterns
 
 
+def extract_unquoted_redirects(command_line: str) -> list[str]:
+    """Extract target filenames from unquoted ``>`` / ``>>`` shell redirections."""
+    targets: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command_line)
+    while i < n:
+        ch = command_line[i]
+        if ch == "\\" and not in_single:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single and not in_double and ch == ">":
+            i += 1
+            if i < n and command_line[i] == ">":
+                i += 1
+            if i < n and command_line[i] == "&":
+                # File-descriptor duplication (e.g. 2>&1), not a path write.
+                i += 1
+                continue
+            while i < n and command_line[i].isspace():
+                i += 1
+            if i >= n:
+                break
+            if command_line[i] in {"'", '"'}:
+                q = command_line[i]
+                i += 1
+                start = i
+                while i < n and command_line[i] != q:
+                    if command_line[i] == "\\" and q == '"':
+                        i += 2
+                    else:
+                        i += 1
+                tok = command_line[start:i]
+                if tok:
+                    targets.append(tok)
+                i += 1
+            else:
+                start = i
+                while i < n and not command_line[i].isspace() and command_line[i] not in {";", "&", "|", "<", ">"}:
+                    i += 1
+                tok = command_line[start:i]
+                if tok:
+                    targets.append(tok)
+            continue
+        i += 1
+    return targets
+
+
+def extract_command_substitutions(command_line: str) -> list[str]:
+    """Extract inner commands from ``$(...)`` and backticks outside single quotes."""
+    subs: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command_line)
+    while i < n:
+        ch = command_line[i]
+        if ch == "\\" and not in_single:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single:
+            if command_line[i : i + 2] == "$(":
+                depth = 1
+                j = i + 2
+                sub_s, sub_d = False, False
+                while j < n and depth > 0:
+                    c = command_line[j]
+                    if c == "\\" and not sub_s:
+                        j += 2
+                        continue
+                    if c == "'" and not sub_d:
+                        sub_s = not sub_s
+                    elif c == '"' and not sub_s:
+                        sub_d = not sub_d
+                    elif not sub_s and not sub_d:
+                        if c == "(":
+                            depth += 1
+                        elif c == ")":
+                            depth -= 1
+                    j += 1
+                if depth == 0:
+                    inner = command_line[i + 2 : j - 1].strip()
+                    if inner:
+                        subs.append(inner)
+                    i = j
+                    continue
+            elif ch == "`":
+                j = i + 1
+                while j < n and command_line[j] != "`":
+                    if command_line[j] == "\\":
+                        j += 2
+                    else:
+                        j += 1
+                if j < n:
+                    inner = command_line[i + 1 : j].strip()
+                    if inner:
+                        subs.append(inner)
+                    i = j + 1
+                    continue
+        i += 1
+    return subs
+
+
 def split_shell_segments(command_line: str) -> list[list[str]]:
     """Split a shell command string on unquoted control operators into argv lists."""
     lexer = shlex.shlex(command_line, posix=True, punctuation_chars=";&|")
@@ -158,6 +281,18 @@ def strip_env_and_wrappers(argv: list[str]) -> list[str]:
     return argv[idx:]
 
 
+def extract_shell_c_payload(argv: list[str]) -> Optional[str]:
+    """If ``argv`` is ``sh|bash|zsh|dash -c <script>``, return ``<script>``."""
+    cmd = strip_env_and_wrappers(argv)
+    if not cmd or Path(cmd[0]).name not in SHELL_EXECUTABLES:
+        return None
+    for idx, tok in enumerate(cmd[1:], start=1):
+        if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
+            if idx + 1 < len(cmd):
+                return cmd[idx + 1]
+    return None
+
+
 def inspect_segment(argv: list[str]) -> Optional[str]:
     """Return a short hazard label if ``argv`` is destructive or bulk-staging."""
     cmd = strip_env_and_wrappers(argv)
@@ -177,7 +312,6 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
             if a in {"-exec", "-execdir"} and Path(args[i + 1]).name == "rm":
                 return "find -exec rm"
     if exe == "git" and args:
-        # Skip leading git flags like -C <dir> before finding the subcommand.
         i = 0
         while i < len(args) and args[i].startswith("-"):
             if args[i] in {"-C", "-c", "--git-dir", "--work-tree"}:
@@ -196,32 +330,8 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
             return "git checkout --"
         if sub == "push" and any(a in {"-f", "--force", "--force-with-lease"} for a in sub_args):
             return "git push --force/-f"
-        if sub == "add" and any(a in {".", "-A", "--all"} for a in sub_args):
-            return "git add . / -A / --all"
-    return None
-
-
-def check_command(command_line: str) -> Optional[dict[str, Any]]:
-    """Return ``force_ask`` decision if a shell command matches a dangerous pattern."""
-    # ponytail: arbitrary inline scripts (python3 -c open(...)) rely on OS sandboxing, not shell argv inspection.
-    try:
-        segments = split_shell_segments(command_line)
-    except ValueError:
-        for label, regex in FALLBACK_CMD_PATTERNS:
-            if regex.search(command_line):
-                return {
-                    "decision": "force_ask",
-                    "reason": f"Potentially destructive or bulk command ({label}); confirm before executing.",
-                }
-        return None
-
-    for seg in segments:
-        hazard = inspect_segment(seg)
-        if hazard is not None:
-            return {
-                "decision": "force_ask",
-                "reason": f"Potentially destructive or bulk command ({hazard}); confirm before executing.",
-            }
+        if sub == "add" and any(a in {"-A", "--all"} or DOT_SLASH_RE.match(a) for a in sub_args):
+            return "git add . / ./ / -A / --all"
     return None
 
 
@@ -240,6 +350,48 @@ def check_protected_write(target: str, cwd: Path) -> Optional[dict[str, Any]]:
     return None
 
 
+def check_command(command_line: str, cwd: Optional[Path] = None, _depth: int = 0) -> Optional[dict[str, Any]]:
+    """Evaluate a shell command (including redirects and nested subshells)."""
+    # ponytail: arbitrary inline scripts (python3 -c open(...)) rely on OS sandboxing, not shell argv inspection.
+    if cwd is not None:
+        for target in extract_unquoted_redirects(command_line):
+            decision = check_protected_write(target, cwd)
+            if decision is not None:
+                return decision
+
+    if _depth < 3:
+        for sub_cmd in extract_command_substitutions(command_line):
+            decision = check_command(sub_cmd, cwd=cwd, _depth=_depth + 1)
+            if decision is not None:
+                return decision
+
+    try:
+        segments = split_shell_segments(command_line)
+    except ValueError:
+        for label, regex in FALLBACK_CMD_PATTERNS:
+            if regex.search(command_line):
+                return {
+                    "decision": "force_ask",
+                    "reason": f"Potentially destructive or bulk command ({label}); confirm before executing.",
+                }
+        return None
+
+    for seg in segments:
+        hazard = inspect_segment(seg)
+        if hazard is not None:
+            return {
+                "decision": "force_ask",
+                "reason": f"Potentially destructive or bulk command ({hazard}); confirm before executing.",
+            }
+        if _depth < 3:
+            nested = extract_shell_c_payload(seg)
+            if nested is not None:
+                decision = check_command(nested, cwd=cwd, _depth=_depth + 1)
+                if decision is not None:
+                    return decision
+    return None
+
+
 def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     """Evaluate PreToolUse payload and return strict protojson response."""
     tool_call = payload.get("toolCall")
@@ -250,10 +402,11 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(name, str) or not isinstance(args, dict):
         return {}
 
+    cwd = resolve_cwd(payload)
     if name == "run_command":
         cmd = args.get("CommandLine")
         if isinstance(cmd, str) and cmd:
-            decision = check_command(cmd)
+            decision = check_command(cmd, cwd=cwd)
             if decision is not None:
                 return decision
         return {}
@@ -261,7 +414,7 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     if name in WRITE_TOOLS:
         target = extract_target_path(args)
         if target:
-            decision = check_protected_write(target, resolve_cwd(payload))
+            decision = check_protected_write(target, cwd)
             if decision is not None:
                 return decision
 
