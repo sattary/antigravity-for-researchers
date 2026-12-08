@@ -26,8 +26,11 @@
 \usepackage{mathtools}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{microtype}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+\fi
 \usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
 \usepackage{enumitem}
 \usepackage{xcolor}

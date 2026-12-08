@@ -16,8 +16,11 @@
 \usepackage{mathtools}
 \usepackage[margin=2.5cm]{geometry}
 \usepackage{microtype}
-\usepackage[T1]{fontenc}
-\usepackage[utf8]{inputenc}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T1]{fontenc}
+  \usepackage[utf8]{inputenc}
+\fi
 \usepackage[colorlinks=true, linkcolor=blue, citecolor=blue, urlcolor=blue]{hyperref}
 \usepackage{enumitem}
 \usepackage{booktabs}
@@ -66,7 +69,7 @@
 % Two or three key theorems stated precisely.
 % Someone reading only this section should know what the project has established.
 
-\begin{theorem}[{\established, see workbook.tex \S\,sec:label}]
+\begin{theorem}[{\established, see workbook.tex \S\,{[sec:label]}}]
 [Statement of main result.]
 \end{theorem}
 
@@ -97,7 +100,7 @@ there are multiple in the literature.]
 % Cross-reference workbook.tex for the derivation.
 % Tag each result: [ESTABLISHED], [CONJECTURED], or [OPEN].
 
-\begin{proposition}[{\established, workbook.tex \S\,sec:label}]
+\begin{proposition}[{\established, workbook.tex \S\,{[sec:label]}}]
 [Statement.]
 \end{proposition}
 

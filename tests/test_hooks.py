@@ -454,12 +454,12 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
 
     def test_bootstrap_latex_and_handoff_integration(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            proj = Path(tmp) / "my-proj"
-            proj.mkdir()
+            proj = Path(tmp) / "My Research (2026)" / "proj"
+            proj.mkdir(parents=True)
             answers = "\n".join(
                 [
-                    "Quantum Chaos & Zeta_Functions #1",
-                    "Prof. A. O'Connor & B. Smith",
+                    r"QFT $x^2$ ~ \alpha & {a}_b #1",
+                    "Dr. O'Connor & M. D'Souza",
                     "y",  # numerics
                     "n",  # dual remote
                     "y",  # big project
@@ -501,10 +501,10 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
 
             self.assertFalse((proj / "CLAUDE.md").exists())
             self.assertFalse((proj / ".claude").exists())
-            self.assertIn("Quantum Chaos & Zeta_Functions #1", (proj / "AGENTS.md").read_text(encoding="utf-8"))
-            self.assertIn(r"Prof. A. O'Connor \& B. Smith", (proj / "workbook.tex").read_text(encoding="utf-8"))
-            self.assertIn(r"Quantum Chaos \& Zeta\_Functions \#1", (proj / "bigPicture.tex").read_text(encoding="utf-8"))
-            self.assertIn("Prof. A. O'Connor & B. Smith", (proj / "BUGS.md").read_text(encoding="utf-8"))
+            self.assertIn(r"QFT $x^2$ ~ \alpha & {a}_b #1", (proj / "AGENTS.md").read_text(encoding="utf-8"))
+            self.assertIn(r"Dr. O'Connor \& M. D'Souza", (proj / "workbook.tex").read_text(encoding="utf-8"))
+            self.assertIn(r"\textbackslash{}alpha", (proj / "bigPicture.tex").read_text(encoding="utf-8"))
+            self.assertIn("Dr. O'Connor & M. D'Souza", (proj / "BUGS.md").read_text(encoding="utf-8"))
             plugins_cfg = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
             self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core"])
 
@@ -581,12 +581,38 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                     if log_path.is_file():
                         log_text = log_path.read_text(encoding="utf-8", errors="replace")
                         self.assertNotIn("Missing character:", log_text, tex)
+                        self.assertNotIn("[inputenc]", log_text, tex)
 
                 if shutil.which("pdftotext"):
                     brief_txt = subprocess.check_output(["pdftotext", str(proj / "brief.pdf"), "-"], text=True)
                     self.assertNotIn("[sec:label). ]", brief_txt)
+                    self.assertIn("[sec:label]", brief_txt)
                     big_txt = subprocess.check_output(["pdftotext", str(proj / "bigPicture.pdf"), "-"], text=True)
                     self.assertIn("Result that is fully proven", big_txt)
+
+    def test_bootstrap_prunes_disabled_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "minimal"
+            proj.mkdir()
+            answers = "\n".join(["Pure Math", "Alice", "n", "n", "n", "n", "n"]) + "\n"
+            env = os.environ.copy()
+            env["BOOTSTRAP_STDIN"] = "1"
+            proc = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
+                input=answers,
+                text=True,
+                cwd=str(proj),
+                env=env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            agents_txt = (proj / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertNotIn("## Handover to the other agent", agents_txt)
+            self.assertNotIn("## Numerics", agents_txt)
+            self.assertNotIn("## Pipeline workflow", agents_txt)
+            self.assertNotIn("**bigPicture.tex", agents_txt)
 
 
 if __name__ == "__main__":

@@ -96,10 +96,12 @@ if [ "$BIGPROJECT" -eq 1 ]; then
     core starter/CHANGELOG.md    CHANGELOG.md
 fi
 
-# Escape LaTeX special chars in one pass, then sed replacement metacharacters (&, \, |).
+# Escape LaTeX special chars in one pass (via ENVIRON so backslashes are never C-unescaped),
+# then sed replacement metacharacters (&, \, |).
 sed_esc() { printf '%s' "$1" | sed 's/[&\\|]/\\&/g'; }
 tex_esc() {
-    awk -v s="$1" 'BEGIN {
+    S="$1" awk 'BEGIN {
+        s = ENVIRON["S"]
         out = ""
         for (i = 1; i <= length(s); i++) {
             c = substr(s, i, 1)
@@ -110,6 +112,14 @@ tex_esc() {
             else out = out c
         }
         printf "%s", out
+    }'
+}
+json_esc() {
+    S="$1" awk 'BEGIN {
+        s = ENVIRON["S"]
+        gsub(/\\/, "\\\\", s)
+        gsub(/"/, "\\\"", s)
+        printf "%s", s
     }'
 }
 
@@ -128,6 +138,21 @@ done
 if [ -f AGENTS.md ]; then
     [ -n "$TITLE" ]  && sed -i.bak "s|\[Project Name\]|$TITLE_MD|g" AGENTS.md && rm -f AGENTS.md.bak
     [ -n "$AUTHOR" ] && sed -i.bak "s|\[Author Name\]|$AUTHOR_MD|g" AGENTS.md && rm -f AGENTS.md.bak
+    tmp_agents=$(mktemp)
+    NUMERICS="$NUMERICS" BIGPROJECT="$BIGPROJECT" TWOAGENTS="$TWOAGENTS" awk '
+        BEGIN { skip = 0; num = ENVIRON["NUMERICS"] + 0; big = ENVIRON["BIGPROJECT"] + 0; two = ENVIRON["TWOAGENTS"] + 0 }
+        /^## / {
+            skip = 0
+            if (two == 0 && $0 ~ /^## Handover to the other agent/) skip = 1
+            if (num == 0 && ($0 ~ /^## Numerics/ || $0 ~ /^## Pipeline workflow/)) skip = 1
+        }
+        skip { next }
+        two == 0 && /^- \*\*handoff\/\*\*/ { skip_file = 1; next }
+        big == 0 && /^- \*\*bigPicture\.tex/ { skip_file = 1; next }
+        num == 0 && /^- \*\*numerics\/\*\*/ { skip_file = 1; next }
+        skip_file && /^  / { next }
+        { skip_file = 0; print }
+    ' AGENTS.md > "$tmp_agents" && mv "$tmp_agents" AGENTS.md
 fi
 
 if [ -f BUGS.md ]; then
@@ -180,11 +205,12 @@ else
     fi
 
     if [ -n "$PLUGIN_ROOT" ]; then
+        PLUGIN_ROOT_JSON=$(json_esc "$PLUGIN_ROOT")
         cat > .agents/plugins.json <<EOF
 {
   "entries": [
     {
-      "path": "$PLUGIN_ROOT",
+      "path": "$PLUGIN_ROOT_JSON",
       "include_only": ["research-core"]
     }
   ]
