@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 
@@ -50,6 +51,23 @@ def _md_cell(value: Any) -> str:
         .replace("`", "\\`")
         .replace("|", "\\|")
     )
+
+
+def _md_code(value: Any) -> str:
+    text = (
+        str(value if value is not None else "")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+    )
+    if not text:
+        return ""
+    runs = [len(m.group(0)) for m in re.finditer(r"`+", text)]
+    fence = "`" * (max(runs, default=0) + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return f"{fence} {text} {fence}"
+    return f"{fence}{text}{fence}"
 
 
 def _resolve_workspace() -> Path:
@@ -130,11 +148,17 @@ if report_path_raw:
         out_path = proj_dir / out_path
 
 raw_tex_files = params.get("tex_files")
-if raw_tex_files is not None and not isinstance(raw_tex_files, list):
-    raise ValueError("audit_citations requires 'tex_files' to be a list")
+if raw_tex_files is not None:
+    if not isinstance(raw_tex_files, list) or any(
+        not isinstance(t, str) or not t.strip() for t in raw_tex_files
+    ):
+        raise ValueError("audit_citations requires 'tex_files' to be a list of non-empty strings")
 raw_bib_files = params.get("bib_files")
-if raw_bib_files is not None and not isinstance(raw_bib_files, list):
-    raise ValueError("audit_citations requires 'bib_files' to be a list")
+if raw_bib_files is not None:
+    if not isinstance(raw_bib_files, list) or any(
+        not isinstance(b, str) or not b.strip() for b in raw_bib_files
+    ):
+        raise ValueError("audit_citations requires 'bib_files' to be a list of non-empty strings")
 
 plugin_root = _resolve_plugin_root(ws, proj_dir, params)
 check_bib_script = (plugin_root / "scripts" / "check_bib.py") if plugin_root else None
@@ -144,11 +168,9 @@ if not check_bib_script or not check_bib_script.is_file():
 phase("BibTeX pre-filter")
 cmd: list[str] = ["python3", str(check_bib_script), str(proj_dir), "--json"]
 for raw_t in raw_tex_files or []:
-    if isinstance(raw_t, str) and raw_t.strip():
-        cmd.extend(["--tex", raw_t.strip()])
+    cmd.extend(["--tex", raw_t.strip()])
 for raw_b in raw_bib_files or []:
-    if isinstance(raw_b, str) and raw_b.strip():
-        cmd.extend(["--bib", raw_b.strip()])
+    cmd.extend(["--bib", raw_b.strip()])
 
 proc = subprocess.run(cmd, cwd=str(proj_dir), capture_output=True, text=True, timeout=30, check=False)
 if not proc.stdout.strip():
@@ -245,8 +267,8 @@ if findings:
     lines.extend(["| Status | Reason | Key | Location | Detail |", "|---|---|---|---|---|"])
     for f in findings:
         lines.append(
-            f"| `{_md_cell(f.get('status', ''))}` | `{_md_cell(f.get('reason', ''))}` | "
-            f"`{_md_cell(f.get('key', ''))}` | {_md_cell(f.get('location', ''))} | "
+            f"| {_md_code(f.get('status', ''))} | {_md_code(f.get('reason', ''))} | "
+            f"{_md_code(f.get('key', ''))} | {_md_cell(f.get('location', ''))} | "
             f"{_md_cell(f.get('detail', ''))} |"
         )
 else:
@@ -267,8 +289,8 @@ if verifications:
         row = dict(item, metadata_status=meta_s, claim_support=claim_s)
         normalized_verifications.append(row)
         lines.append(
-            f"| `{_md_cell(row.get('key', ''))}` | `{_md_cell(meta_s)}` | "
-            f"`{_md_cell(claim_s)}` | {_md_cell(row.get('verified_source', ''))} | "
+            f"| {_md_code(row.get('key', ''))} | {_md_code(meta_s)} | "
+            f"{_md_code(claim_s)} | {_md_cell(row.get('verified_source', ''))} | "
             f"{_md_cell(row.get('notes', ''))} |"
         )
     verifications = normalized_verifications
@@ -276,7 +298,7 @@ if verifications:
     for row in verifications:
         discrepancies = row.get("discrepancies") or []
         if discrepancies:
-            lines.extend(["", f"### `{_md_cell(row.get('key', ''))}` discrepancies"])
+            lines.extend(["", f"### {_md_code(row.get('key', ''))} discrepancies"])
             lines.extend(f"- {_md_cell(d)}" for d in discrepancies)
 else:
     lines.append("- no cited keys extracted")

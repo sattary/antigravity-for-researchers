@@ -2016,7 +2016,7 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(p_mdir.returncode, 1)
             self.assertEqual(json.loads(p_mdir.stdout)["findings"][0]["reason"], "MISSING_PROJECT_DIR")
 
-            # Explicit missing --tex reports MISSING_TEX_FILE (exit 1).
+            # Explicit missing --tex reports ONLY MISSING_TEX_FILE (no spurious UNUSED_KEY, exit 1).
             p_tex_miss = subprocess.run(
                 ["python3", str(check_bib_py), str(ws), "--tex", "does_not_exist.tex", "--json"],
                 capture_output=True,
@@ -2024,15 +2024,26 @@ class ResearchLitTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(p_tex_miss.returncode, 1)
-            self.assertEqual(json.loads(p_tex_miss.stdout)["findings"][0]["reason"], "MISSING_TEX_FILE")
+            miss_findings = json.loads(p_tex_miss.stdout)["findings"]
+            self.assertEqual([f["reason"] for f in miss_findings], ["MISSING_TEX_FILE"])
 
-            # Paren entries w/ ) or " inside braces, % comments, # concat, biblatex plural/cap macros, and first line tracking.
+            # Paren entries, braced quotes in "...", % comments anywhere, # concat, global (pre)(post), verb/verbatim, \citeurl/\footcitetext.
             (ws / "refs.bib").write_text(
                 "\n".join(
                     [
                         r"% @article{fake_pct_comment, author={X}, title={Y}, year={2020}}",
                         r"@article(paren_unbal, author={B}, title={1) Unbalanced}, year=2024)",
                         r'@article(paren_quote, author={C}, title={5" display}, year=2024)',
+                        r"@article{ % comment, comma",
+                        r" c_key, author={A},",
+                        r" title = % after eq",
+                        r"  {Real} # % after hash",
+                        r"  { Title},",
+                        r" year = 2024%nospace",
+                        r' , note={ok} % unmatched } and "',
+                        r"}",
+                        r'@article{q_brace, author={F}, title="Say {5" display} world", year=2024}',
+                        r'@article(q_paren, author={F}, title="Say {5" display} world", year=2024)',
                         r"@article{concat_doi,",
                         r"  author={D},",
                         r"  % old_title = {Old},",
@@ -2055,6 +2066,16 @@ class ResearchLitTests(unittest.TestCase):
                         r"\citetitle{m_title}",
                         r"\citefield{m_field}{title}",
                         r"\cite{m_a1}",
+                        r"\cites(pre)(post)[p1]{c_key}[p2]{q_brace}",
+                        r"\parencites(g1)(g2){q_paren}{g_miss1}",
+                        r"\Cites(gpre){g_miss2}{g_miss3}",
+                        r"\citeurl{m_url} \footcitetext{m_foottext}",
+                        r"\verb|\cite{k_verb}| \verb|100% \cite{k_verb2}| \cite{k_after_verb}",
+                        r"\begin{verbatim}",
+                        r"\cite{k_verbatim}",
+                        r"\end{verbatim}",
+                        r"% \begin{verbatim}",
+                        r"\cite{k_after_commented_env}",
                         r"\bibliography{refs}",
                     ]
                 )
@@ -2070,14 +2091,40 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(p_edge.returncode, 1)
             edge_rep = json.loads(p_edge.stdout)
             edge_findings = {(f["reason"], f["key"]): f for f in edge_rep["findings"]}
-            self.assertNotIn(("UNUSED_KEY", "fake_pct_comment"), edge_findings)
+            for no_unused in ("fake_pct_comment", "c_key", "q_brace", "q_paren"):
+                self.assertNotIn(("UNUSED_KEY", no_unused), edge_findings, no_unused)
+            for no_inc in ("concat_doi", "paren_unbal", "c_key", "q_brace", "q_paren"):
+                self.assertNotIn(("INCOMPLETE_ENTRY", no_inc), edge_findings, no_inc)
             self.assertNotIn(("MALFORMED_DOI", "concat_doi"), edge_findings)
-            self.assertNotIn(("INCOMPLETE_ENTRY", "concat_doi"), edge_findings)
-            self.assertNotIn(("INCOMPLETE_ENTRY", "paren_unbal"), edge_findings)
             self.assertNotIn(("MISSING_KEY", "paren_quote"), edge_findings)
-            for mk in ("m_t", "m_a1", "m_a2", "m_cap", "m_title", "m_field"):
+            for no_verb in ("k_verb", "k_verb2", "k_verbatim"):
+                self.assertNotIn(("MISSING_KEY", no_verb), edge_findings, no_verb)
+            for mk in (
+                "m_t",
+                "m_a1",
+                "m_a2",
+                "m_cap",
+                "m_title",
+                "m_field",
+                "g_miss1",
+                "g_miss2",
+                "g_miss3",
+                "m_url",
+                "m_foottext",
+                "k_after_verb",
+                "k_after_commented_env",
+            ):
                 self.assertIn(("MISSING_KEY", mk), edge_findings, mk)
             self.assertEqual(edge_findings[("MISSING_KEY", "m_a1")]["location"], "main.tex:3")
+            ctx_edge = {
+                c["key"]: c["bib_entry"]["fields"]
+                for c in edge_rep["cited_contexts"]
+                if c.get("bib_entry") is not None
+            }
+            self.assertEqual(ctx_edge["c_key"]["title"], "Real Title")
+            self.assertEqual(ctx_edge["c_key"]["year"], "2024")
+            self.assertEqual(ctx_edge["q_brace"]["year"], "2024")
+            self.assertEqual(ctx_edge["q_paren"]["year"], "2024")
 
     def test_audit_citations_workflow(self) -> None:
         script_file = RESEARCH_LIT / "workflows" / "audit_citations.py"
@@ -2190,10 +2237,17 @@ class ResearchLitTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._run_top_level_await(script_file, ns_inline_disabled)
 
-            # Bare string tex_files raises ValueError.
-            ns_str_tex = dict(ns, args={"project_dir": ".", "tex_files": "main.tex"})
-            with self.assertRaises(ValueError):
-                self._run_top_level_await(script_file, ns_str_tex)
+            # Bare string, empty, or non-string tex_files / bib_files raise ValueError.
+            for bad_args in (
+                {"project_dir": ".", "tex_files": "main.tex"},
+                {"project_dir": ".", "tex_files": [""]},
+                {"project_dir": ".", "tex_files": [123]},
+                {"project_dir": ".", "bib_files": ["   "]},
+                {"project_dir": ".", "bib_files": [None]},
+            ):
+                ns_bad = dict(ns, args=bad_args)
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_bad)
 
             # Inline mode with subproj/.agents/plugins.json resolves subproj plugin root; key backticks/newlines sanitized.
             subproj = ws / "subproj"
@@ -2226,7 +2280,8 @@ class ResearchLitTests(unittest.TestCase):
             self._run_top_level_await(script_file, ns_sub)
             sub_md = (subproj / "audits" / "sub.md").read_text(encoding="utf-8")
             self.assertNotIn("\n# INJECTED", sub_md)
-            self.assertIn(r"\`", sub_md)
+            self.assertIn("``k`1\\|x # INJECTED``", sub_md)
+            self.assertNotIn(r"\`", sub_md)
 
 
 if __name__ == "__main__":

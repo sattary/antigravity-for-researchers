@@ -12,14 +12,20 @@ from typing import Any, Optional
 
 INCLUDE_MACRO_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([^\s%{}]+)")
 CITE_CMD_RE = re.compile(
-    r"\\(nocite|[Cc]ite(?:t|p|alt|alp|author|year|yearpar|num|s|title|field)?|"
-    r"[Pp]arencites?|[Tt]extcites?|[Aa]utocites?|[Ff]ootcites?|[Ff]ullcites?|"
-    r"[Ss]martcites?|[Ss]upercites?)(?:\s*\*)?(?![A-Za-z])"
+    r"\\(nocite|[Cc]ite(?:t|p|alt|alp|author|year|yearpar|num|s|title|field|url)?|"
+    r"[Pp]arencites?|[Tt]extcites?|[Aa]utocites?|[Ff]ootcites?|[Ff]ootcitetexts?|"
+    r"[Ff]ullcites?|[Ss]martcites?|[Ss]upercites?)(?:\s*\*)?(?![A-Za-z])"
 )
 BIB_MACRO_RE = re.compile(r"\\(bibliography|addbibresource)(?:\[[^\]]*\])?\s*\{([^}]+)\}")
 DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 BIB_ENTRY_START_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
 IGNORED_BIB_TYPES = frozenset({"comment", "preamble", "string"})
+TEX_NOISE_RE = re.compile(
+    r"(?P<env>\\begin\{(?P<ename>verbatim\*?|Verbatim|lstlisting)\}.*?\\end\{(?P=ename)\})"
+    r"|(?P<verb>\\verb\*?(?P<d>[^A-Za-z\s\n*])(?:(?!(?P=d))[^\n])*(?P=d))"
+    r"|(?P<comment>(?<!\\)(?P<bs>(?:\\\\)*)%[^\n]*)",
+    re.DOTALL,
+)
 
 
 def normalize_rel(path: Path, project_dir: Path) -> str:
@@ -30,7 +36,12 @@ def normalize_rel(path: Path, project_dir: Path) -> str:
 
 
 def strip_tex_comments_keep_lines(text: str) -> str:
-    return "\n".join(re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", line) for line in text.splitlines())
+    def _repl(m: re.Match[str]) -> str:
+        if m.group("comment") is not None:
+            return m.group("bs")
+        return re.sub(r"[^\n]", " ", m.group(0))
+
+    return TEX_NOISE_RE.sub(_repl, text)
 
 
 def _line_offsets(text: str) -> list[int]:
@@ -59,7 +70,7 @@ def _consume_balanced(
         if ch == "\\":
             i += 2
             continue
-        if open_ch in {"[", "<"}:
+        if open_ch in {"[", "<", "("}:
             if ch == "{":
                 brace_depth += 1
             elif ch == "}" and brace_depth > 0:
@@ -159,6 +170,18 @@ def _extract_from_tex(
             return arg
 
         groups: list[tuple[str, int]] = []
+        if cmd.lower().endswith("cites"):
+            # Consume up to two biblatex global (pre)(post) note groups.
+            for _ in range(2):
+                while pos < n and cleaned[pos].isspace():
+                    pos += 1
+                if pos < n and cleaned[pos] == "(":
+                    gp = _consume_balanced(cleaned, pos, "(", ")")
+                    if gp is None:
+                        break
+                    pos = gp[1]
+                else:
+                    break
         first = _consume_opt_and_key(pos)
         if first is None:
             continue
@@ -225,16 +248,24 @@ def _consume_bib_body(text: str, pos: int, open_ch: str) -> Optional[tuple[str, 
                     brace_depth += 1
                 elif ch == "}":
                     brace_depth -= 1
-            else:
+            elif in_quotes:
                 if ch == "{":
                     brace_depth = 1
                 elif ch == '"':
-                    in_quotes = not in_quotes
-                elif not in_quotes:
-                    if ch == "(":
-                        paren_depth += 1
-                    elif ch == ")":
-                        paren_depth -= 1
+                    in_quotes = False
+            else:
+                if ch == "%":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                    continue
+                if ch == "{":
+                    brace_depth = 1
+                elif ch == '"':
+                    in_quotes = True
+                elif ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth -= 1
             i += 1
         if paren_depth != 0:
             return None
@@ -242,16 +273,29 @@ def _consume_bib_body(text: str, pos: int, open_ch: str) -> Optional[tuple[str, 
 
     depth = 1
     in_quotes = False
+    quote_brace_depth = 0
     i = pos + 1
     while i < n and depth > 0:
         ch = text[i]
         if ch == "\\":
             i += 2
             continue
-        if ch == '"' and depth == 1:
-            in_quotes = not in_quotes
-        elif not in_quotes:
+        if in_quotes:
             if ch == "{":
+                quote_brace_depth += 1
+            elif ch == "}" and quote_brace_depth > 0:
+                quote_brace_depth -= 1
+            elif ch == '"' and quote_brace_depth == 0:
+                in_quotes = False
+        else:
+            if ch == "%" and depth == 1:
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            if ch == '"' and depth == 1:
+                in_quotes = True
+                quote_brace_depth = 0
+            elif ch == "{":
                 depth += 1
             elif ch == "}":
                 depth -= 1
@@ -261,43 +305,61 @@ def _consume_bib_body(text: str, pos: int, open_ch: str) -> Optional[tuple[str, 
     return text[pos + 1 : i - 1], i
 
 
+def _skip_bib_ws(text: str, i: int) -> int:
+    n = len(text)
+    while i < n:
+        if text[i].isspace():
+            i += 1
+        elif text[i] == "%":
+            while i < n and text[i] != "\n":
+                i += 1
+        else:
+            break
+    return i
+
+
 def _parse_bib_fields(body: str) -> tuple[str, dict[str, str]]:
-    comma = body.find(",")
-    if comma == -1:
-        return body.strip(), {}
-    key = body[:comma].strip()
-    rest = body[comma + 1 :]
+    n_body = len(body)
+    k_start = _skip_bib_ws(body, 0)
+    k_end = k_start
+    while k_end < n_body and body[k_end] not in ",% \t\r\n":
+        k_end += 1
+    key = body[k_start:k_end]
+    comma_pos = _skip_bib_ws(body, k_end)
+    if comma_pos >= n_body or body[comma_pos] != ",":
+        return key, {}
+    rest = body[comma_pos + 1 :]
     n = len(rest)
     i = 0
     fields: dict[str, str] = {}
 
     while i < n:
-        while i < n and rest[i] in " \t\r\n,":
-            i += 1
-        if i < n and rest[i] == "%":
-            while i < n and rest[i] != "\n":
+        while i < n:
+            i = _skip_bib_ws(rest, i)
+            if i < n and rest[i] == ",":
                 i += 1
-            continue
+                continue
+            break
         if i >= n:
             break
         m_name = re.match(r"[A-Za-z0-9_:-]+", rest[i:])
         if not m_name:
             break
         fname = m_name.group(0).lower()
-        i += len(m_name.group(0))
-        while i < n and rest[i].isspace():
-            i += 1
+        i = _skip_bib_ws(rest, i + len(m_name.group(0)))
         if i >= n or rest[i] != "=":
             while i < n and rest[i] != ",":
-                i += 1
+                if rest[i] == "%":
+                    i = _skip_bib_ws(rest, i)
+                else:
+                    i += 1
             continue
         i += 1
 
         parts: list[str] = []
         while i < n:
-            while i < n and rest[i].isspace():
-                i += 1
-            if i >= n:
+            i = _skip_bib_ws(rest, i)
+            if i >= n or rest[i] == ",":
                 break
             ch = rest[i]
             if ch == "{":
@@ -326,12 +388,13 @@ def _parse_bib_fields(body: str) -> tuple[str, dict[str, str]]:
                 i = j + 1 if j < n else n
             else:
                 j = i
-                while j < n and rest[j] not in ",# \t\r\n":
+                while j < n and rest[j] not in ",#% \t\r\n":
                     j += 1
+                if j == i:
+                    break
                 parts.append(rest[i:j])
                 i = j
-            while i < n and rest[i].isspace():
-                i += 1
+            i = _skip_bib_ws(rest, i)
             if i < n and rest[i] == "#":
                 i += 1
                 continue
@@ -459,7 +522,7 @@ def check_bib(
         explicit_bibs.append((cand, str(raw_b)))
 
     target_bibs = explicit_bibs if explicit_bibs else discovered_bibs
-    if not target_bibs:
+    if not target_bibs and not (tex_files and not scans):
         target_bibs = [(p, normalize_rel(p, root)) for p in sorted(root.glob("*.bib"))]
 
     existing_bibs: list[Path] = []
