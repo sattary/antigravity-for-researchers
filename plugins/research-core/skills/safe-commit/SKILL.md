@@ -1,6 +1,6 @@
 ---
 name: safe-commit
-description: Stage and commit changes safely on a research branch without touching main/master, protected artifacts, or bulk-staging with git add . Enforce explicit file staging and concise imperative commit messages.
+description: Stage explicit file paths and commit on a feature/research branch with concise imperative messages. Never bulk-stage (git add .) or commit directly to main/master.
 ---
 
 # safe-commit

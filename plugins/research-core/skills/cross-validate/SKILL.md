@@ -1,6 +1,6 @@
 ---
 name: cross-validate
-description: Format a result, derivation, or numerical value for independent verification by a second AI model or an isolated fresh subagent. Use when you want a cross-check on an important or contested result.
+description: Format a result, derivation, or numerical value for proactive second-opinion verification by an external model CLI or fresh isolated subagent.
 ---
 
 # cross-validate

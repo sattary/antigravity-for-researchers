@@ -1,6 +1,6 @@
 ---
 name: claim-audit
-description: Audit what a passing script actually established before writing any prose about it. Builds the computed-object ledger, rewrites every check's label as the weakest statement that makes its body pass, and runs an isolated read-only subagent check. Run after the script passes and BEFORE writing a summary, commit message, CHANGELOG row, or workbook section.
+description: Audit what a passing script actually established via computed-object ledger, weakest-statement rewrite, and isolated read-only subagent. Run after tests pass and before writing prose or commits.
 ---
 
 # claim-audit: be the first hostile reader of your own result

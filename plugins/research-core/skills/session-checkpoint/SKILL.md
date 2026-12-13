@@ -1,6 +1,6 @@
 ---
 name: session-checkpoint
-description: Snapshot session state before running /compact or ending a long Antigravity session. Updates AGENTS.md Current status, updates next-session-prompts.md, saves a timestamped snapshot under .agents/snapshots/, and lints handoff messages if present.
+description: Update AGENTS.md Current status, next-session-prompts.md, and .agents/snapshots/ (plus handoff lint if present) before running /compact or ending a session.
 ---
 
 # session-checkpoint

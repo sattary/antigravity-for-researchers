@@ -1,6 +1,6 @@
 ---
 name: sync-brief
-description: Propagate load-bearing changes from workbook.tex to brief.tex without copying derivations. Invoke after establishing a new result, correcting a formula, or completing a workbook section.
+description: Propagate settled results, corrections, or completed sections from workbook.tex to brief.tex without copying derivations.
 ---
 
 # sync-brief

@@ -1,6 +1,6 @@
 ---
 name: experiment-gate
-description: Define and run physical, mathematical, or convergence invariants before promoting a numerical research branch. Enforces conservation checks, analytic limits, convergence slopes, and non-vacuous negative controls via run_logged.py --tag gate.
+description: Run physical, mathematical, or convergence invariants and negative controls via run_logged.py --tag gate before promoting a numerical research branch.
 ---
 
 # experiment-gate: invariant verification before branch promotion

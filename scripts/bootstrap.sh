@@ -16,6 +16,26 @@ REPO_RAW="https://raw.githubusercontent.com/sattary/antigravity-for-researchers/
 say() { printf '%s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+WITH_LIT=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --with-lit)
+            WITH_LIT=1
+            ;;
+        -h|--help)
+            say "Usage: sh bootstrap.sh [--with-lit] [--help]"
+            say "  --with-lit        Enable research-lit alongside research-core in .agents/plugins.json"
+            say "  AFR_PLUGIN_DIR    Clone path override when running via curl | sh"
+            say "  BOOTSTRAP_STDIN=1 Read prompt answers from stdin for automated runs"
+            exit 0
+            ;;
+        *)
+            die "unknown option: $1 (use --help)"
+            ;;
+    esac
+    shift
+done
+
 # Prefer the local clone next to this script; fall back to fetching from GitHub.
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd) || SCRIPT_DIR=""
 REPO_LOCAL=""
@@ -208,12 +228,15 @@ else
         fi
     fi
 
+    INCLUDE_ONLY='"research-core"'
+    PACK_LABEL='research-core'
     if [ "$NUMERICS" -eq 1 ]; then
-        INCLUDE_ONLY='"research-core", "research-experiments"'
-        PACK_LABEL="research-core, research-experiments"
-    else
-        INCLUDE_ONLY='"research-core"'
-        PACK_LABEL="research-core"
+        INCLUDE_ONLY="$INCLUDE_ONLY, \"research-experiments\""
+        PACK_LABEL="$PACK_LABEL, research-experiments"
+    fi
+    if [ "$WITH_LIT" -eq 1 ]; then
+        INCLUDE_ONLY="$INCLUDE_ONLY, \"research-lit\""
+        PACK_LABEL="$PACK_LABEL, research-lit"
     fi
 
     if [ -n "$PLUGIN_ROOT" ]; then
@@ -254,6 +277,12 @@ fi
 
 EXTRA_FILES=""
 [ "$BIGPROJECT" -eq 1 ] && EXTRA_FILES="bigPicture.tex, strategy-map.md, "
+
+if [ "$WITH_LIT" -eq 0 ]; then
+    say ""
+    say "Tip: enable literature and citation audits later with:"
+    say "  python3 ${PLUGIN_ROOT:-/path/to/antigravity-for-researchers/plugins}/research-core/scripts/doctor.py --enable-pack research-lit"
+fi
 
 say ""
 say "Structure is in place. Start an Antigravity session (agy) in this folder"

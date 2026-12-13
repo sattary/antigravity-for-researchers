@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -96,14 +97,31 @@ class PluginSchemaTests(unittest.TestCase):
         self.assertEqual(len(exp_skills), 3)
         self.assertEqual(len(lit_skills), 2)
         for skill_md in core_skills + exp_skills + lit_skills:
-            lines = skill_md.read_text(encoding="utf-8").splitlines()
+            raw_text = skill_md.read_text(encoding="utf-8")
+            lines = raw_text.splitlines()
             self.assertGreaterEqual(len(lines), 4, str(skill_md))
             self.assertEqual(lines[0].strip(), "---", f"Missing frontmatter start: {skill_md}")
             closing = [i for i, line in enumerate(lines[1:], start=1) if line.strip() == "---"]
             self.assertTrue(closing, f"Unclosed frontmatter: {skill_md}")
             header = "\n".join(lines[1 : closing[0]])
-            self.assertRegex(header, r"(?m)^name:\s*\S+", str(skill_md))
-            self.assertRegex(header, r"(?m)^description:\s*\S+", str(skill_md))
+            m_name = re.search(r"(?m)^name:\s*(\S+)\s*$", header)
+            self.assertIsNotNone(m_name, str(skill_md))
+            self.assertEqual(m_name.group(1), skill_md.parent.name, str(skill_md))
+            m_desc = re.search(r"(?m)^description:\s*(.+)$", header)
+            self.assertIsNotNone(m_desc, str(skill_md))
+            self.assertLessEqual(len(m_desc.group(1).strip()), 200, str(skill_md))
+            body = "\n".join(lines[closing[0] + 1 :])
+            for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", body):
+                if lk.startswith(("http://", "https://", "#")):
+                    continue
+                target = (skill_md.parent / lk.split("#")[0]).resolve()
+                self.assertTrue(target.exists(), f"Broken link {lk} in {skill_md}")
+
+        readme = REPO_ROOT / "README.md"
+        for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", readme.read_text(encoding="utf-8")):
+            if lk.startswith(("http://", "https://", "#")):
+                continue
+            self.assertTrue((REPO_ROOT / lk.split("#")[0]).resolve().exists(), f"Broken README link: {lk}")
 
     def test_starter_agents_and_bugs_under_caps(self) -> None:
         self.assertLess((REPO_ROOT / "starter" / "AGENTS.md").stat().st_size, 24000)
@@ -788,6 +806,54 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             plugins_min = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
             self.assertEqual(plugins_min["entries"][0]["include_only"], ["research-core"])
 
+            # --help and unknown CLI flags must not write any files.
+            empty_tmp = Path(tmp) / "flags_check"
+            empty_tmp.mkdir()
+            p_help = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--help"],
+                cwd=str(empty_tmp),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_help.returncode, 0)
+            self.assertIn("--with-lit", p_help.stdout)
+            self.assertEqual(list(empty_tmp.iterdir()), [])
+
+            p_bad_flag = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--bogus"],
+                cwd=str(empty_tmp),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_bad_flag.returncode, 1)
+            self.assertEqual(list(empty_tmp.iterdir()), [])
+
+            # --with-lit enables research-lit with both NUMERICS=n and NUMERICS=y.
+            for idx, (num_ans, expected_packs) in enumerate(
+                [
+                    ("n", ["research-core", "research-lit"]),
+                    ("y", ["research-core", "research-experiments", "research-lit"]),
+                ]
+            ):
+                pdir = Path(tmp) / f"with_lit_{idx}"
+                pdir.mkdir()
+                lit_answers = "\n".join(["Lit Test", "Alice", num_ans, "n", "n", "n", "y"]) + "\n"
+                p_lit = subprocess.run(
+                    ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--with-lit"],
+                    input=lit_answers,
+                    text=True,
+                    cwd=str(pdir),
+                    env=env,
+                    capture_output=True,
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(p_lit.returncode, 0, p_lit.stderr + p_lit.stdout)
+                cfg = json.loads((pdir / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+                self.assertEqual(cfg["entries"][0]["include_only"], expected_packs)
+
     def test_git_push_both_idempotent_and_multi_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1207,8 +1273,178 @@ class DoctorTests(unittest.TestCase):
             report_ok = json.loads(p_ok.stdout)
             self.assertTrue(report_ok["ok"])
             self.assertEqual(report_ok["counts"]["FAIL"], 0)
+            self.assertEqual(report_ok["active_packs"], ["research-core", "research-experiments"])
             ok_statuses = {c["name"]: c["status"] for c in report_ok["checks"]}
             self.assertEqual(ok_statuses["doc-lint"], "PASS")
+
+            # Pack management CLI: enable, idempotent enable, disable, error/conflict/symlink guards.
+            p_en = subprocess.run(
+                ["python3", str(doctor), str(proj), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_en.returncode, 0, p_en.stderr)
+            en_rep = json.loads(p_en.stdout)
+            self.assertTrue(en_rep["changed"])
+            self.assertEqual(en_rep["active_packs"], ["research-core", "research-experiments", "research-lit"])
+
+            p_en2 = subprocess.run(
+                ["python3", str(doctor), str(proj), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_en2.returncode, 0)
+            self.assertFalse(json.loads(p_en2.stdout)["changed"])
+
+            p_dis = subprocess.run(
+                ["python3", str(doctor), str(proj), "--disable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_dis.returncode, 0, p_dis.stderr)
+            dis_rep = json.loads(p_dis.stdout)
+            self.assertTrue(dis_rep["changed"])
+            self.assertEqual(dis_rep["active_packs"], ["research-core", "research-experiments"])
+
+            plugins_snapshot = (proj / ".agents" / "plugins.json").read_text(encoding="utf-8")
+            for bad_args, exp_rc in [
+                (["--disable-pack", "research-core", "--json"], 2),
+                (["--enable-pack", "research-lit", "--disable-pack", "research-lit", "--json"], 2),
+                (["--enable-pack", "bogus"], 2),
+            ]:
+                p_bad_cli = subprocess.run(
+                    ["python3", str(doctor), str(proj), *bad_args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p_bad_cli.returncode, exp_rc, bad_args)
+                self.assertEqual((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"), plugins_snapshot)
+
+            # Disabling a pack when include_only is omitted converts to explicit include_only.
+            omit_ws = Path(tmp) / "omit_ws"
+            (omit_ws / ".agents").mkdir(parents=True)
+            (omit_ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins")}]}), encoding="utf-8"
+            )
+            p_dis_omit = subprocess.run(
+                ["python3", str(doctor), str(omit_ws), "--disable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_dis_omit.returncode, 0, p_dis_omit.stderr)
+            self.assertEqual(json.loads(p_dis_omit.stdout)["active_packs"], ["research-core", "research-experiments"])
+
+            # Disabling a single-plugin entry sets enabled=False without disabling research-core.
+            split_ws = Path(tmp) / "split_ws"
+            (split_ws / ".agents").mkdir(parents=True)
+            (split_ws / ".agents" / "plugins.json").write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {"path": str(RESEARCH_CORE)},
+                            {"path": str(RESEARCH_LIT)},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_dis_single = subprocess.run(
+                ["python3", str(doctor), str(split_ws), "--disable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_dis_single.returncode, 0, p_dis_single.stderr)
+            split_cfg = json.loads((split_ws / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+            self.assertIsNone(split_cfg["entries"][0].get("enabled", None))
+            self.assertFalse(split_cfg["entries"][1]["enabled"])
+            self.assertEqual(json.loads(p_dis_single.stdout)["active_packs"], ["research-core"])
+
+            # Missing project_dir with --enable-pack exits 1 and creates nothing.
+            no_proj = Path(tmp) / "no_proj_pack"
+            p_noproj = subprocess.run(
+                ["python3", str(doctor), str(no_proj), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_noproj.returncode, 1)
+            self.assertFalse(no_proj.exists())
+
+            # Missing .agents/plugins.json: --disable-pack fails without creating; --enable-pack creates valid file.
+            fresh_ws = Path(tmp) / "fresh_ws"
+            fresh_ws.mkdir()
+            p_fresh_dis = subprocess.run(
+                ["python3", str(doctor), str(fresh_ws), "--disable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_fresh_dis.returncode, 1)
+            self.assertFalse((fresh_ws / ".agents").exists())
+            p_fresh_en = subprocess.run(
+                ["python3", str(doctor), str(fresh_ws), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_fresh_en.returncode, 0, p_fresh_en.stderr)
+            self.assertEqual(json.loads(p_fresh_en.stdout)["active_packs"], ["research-core", "research-lit"])
+
+            # Malformed include_only or missing pack under path exits 1 without modifying plugins.json.
+            mal_ws = Path(tmp) / "mal_ws"
+            (mal_ws / ".agents").mkdir(parents=True)
+            for bad_content in (
+                '{"entries": [{"path": "' + str(REPO_ROOT / "plugins") + '", "include_only": "research-core"}]}',
+                '{"entries": [{"path": "' + str(RESEARCH_CORE) + '", "include_only": ["research-core"]}]}',
+            ):
+                (mal_ws / ".agents" / "plugins.json").write_text(bad_content, encoding="utf-8")
+                p_mal = subprocess.run(
+                    ["python3", str(doctor), str(mal_ws), "--enable-pack", "research-lit", "--json"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p_mal.returncode, 1)
+                self.assertEqual((mal_ws / ".agents" / "plugins.json").read_text(encoding="utf-8"), bad_content)
+
+            # Typo pack in include_only yields WARN for plugins.json check.
+            typo_ws = Path(tmp) / "typo_ws"
+            (typo_ws / ".agents").mkdir(parents=True)
+            (typo_ws / "AGENTS.md").write_text("# AGENTS\n## Files\n- AGENTS.md\n## Current status\nok\n", encoding="utf-8")
+            (typo_ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins"), "include_only": ["research-core", "research-typo"]}]}),
+                encoding="utf-8",
+            )
+            p_typo = subprocess.run(["python3", str(doctor), str(typo_ws), "--json"], capture_output=True, text=True, check=False)
+            self.assertEqual(p_typo.returncode, 0, p_typo.stdout)
+            typo_checks = {c["name"]: c["status"] for c in json.loads(p_typo.stdout)["checks"]}
+            self.assertEqual(typo_checks["plugins.json"], "WARN")
+
+            # Symlinked .agents/plugins.json remains a symlink after --enable-pack.
+            sym_ws = Path(tmp) / "sym_ws"
+            (sym_ws / ".agents").mkdir(parents=True)
+            real_cfg = Path(tmp) / "real_plugins.json"
+            real_cfg.write_text(
+                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins"), "include_only": ["research-core"]}]}),
+                encoding="utf-8",
+            )
+            sym_cfg = sym_ws / ".agents" / "plugins.json"
+            sym_cfg.symlink_to(real_cfg)
+            p_sym = subprocess.run(
+                ["python3", str(doctor), str(sym_ws), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_sym.returncode, 0, p_sym.stderr)
+            self.assertTrue(sym_cfg.is_symlink())
+            self.assertEqual(json.loads(p_sym.stdout)["active_packs"], ["research-core", "research-lit"])
 
             # Empty AGENTS.md -> FAIL; dirty detached HEAD -> WARN; parent git repo must not hijack non-git child pipeline-coverage.
             empty_ws = Path(tmp) / "parent_git" / "sub_nongit"

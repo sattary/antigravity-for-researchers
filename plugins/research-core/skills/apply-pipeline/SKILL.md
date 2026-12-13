@@ -1,6 +1,6 @@
 ---
 name: apply-pipeline
-description: Reconcile code against a Pipeline/ doc or pipeline-auditor report with risk classification, live-editor awareness, protected-path safety, and control re-runs. Use only when the user explicitly wants code updated from a pipeline doc or audit.
+description: Edit source code to match a Pipeline/ doc or audit report with risk gating and control re-runs. Use only when the user explicitly asks to update code from a pipeline doc.
 ---
 
 # apply-pipeline: turn a pipeline or audit into code edits

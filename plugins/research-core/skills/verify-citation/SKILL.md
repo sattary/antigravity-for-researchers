@@ -1,6 +1,6 @@
 ---
 name: verify-citation
-description: Confirm a paper actually exists (via Antigravity's scientific-literature skills or web search on arXiv, Semantic Scholar, and OpenAlex) before citing it. Run before writing any new citation into .tex, .bib, or .md files.
+description: Verify one paper exists across Antigravity scientific-literature skills or two web databases before adding a new citation to .tex, .bib, or .md.
 ---
 
 # verify-citation

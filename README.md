@@ -25,7 +25,13 @@ git clone https://github.com/sattary/antigravity-for-researchers.git
 sh /path/to/antigravity-for-researchers/scripts/bootstrap.sh
 ```
 
-When run from a local clone, `bootstrap.sh` scaffolds the selected project files and writes `.agents/plugins.json` pointing at the cloned `plugins/` directory with `research-core` enabled. When run via `curl | sh`, it clones `research-core` into `~/.local/share/antigravity-for-researchers` (overridable via `AFR_PLUGIN_DIR`) and wires `.agents/plugins.json` automatically.
+Pass `--with-lit` during bootstrap to enable `research-lit` at setup time:
+
+```bash
+sh /path/to/antigravity-for-researchers/scripts/bootstrap.sh --with-lit
+```
+
+When run from a local clone, `bootstrap.sh` scaffolds the selected project files and writes `.agents/plugins.json` pointing at the cloned `plugins/` directory with `research-core` (plus `research-experiments` when numerics is enabled) active. When run via `curl | sh`, it clones into `~/.local/share/antigravity-for-researchers` (overridable via `AFR_PLUGIN_DIR`) and writes `.agents/plugins.json` automatically.
 
 3. Launch `agy` in the project directory and paste the Session 1 initialization prompt printed by the script to replace bracketed stubs in `AGENTS.md`, `workbook.tex`, `brief.tex`, `next-session-prompts.md`, and `BUGS.md`.
 
@@ -57,12 +63,34 @@ When run from a local clone, `bootstrap.sh` scaffolds the selected project files
 - **Citations**: `verify-citation` and the opt-in `research-lit` workflow (`plugins/research-lit/workflows/audit_citations.py`) compose Antigravity's built-in `scientific-literature` skills (`citation-checker`, `literature-search-openalex`, `literature-search-arxiv`) when installed, falling back to `search_web` across two independent databases.
 - **Built-in Antigravity commands**: Use `/plan` before multi-file changes, `/compact` after running `session-checkpoint`, and `/schedule` for recurring background tasks.
 
+## Choosing the right skill
+
+| Cluster | Situation | Skill | Pack |
+|---|---|---|---|
+| Verification | Gate a new ansatz or identity on the simplest case | `simple-case-gate` | `research-core` |
+| Verification | Audit what a passing script actually proved | `claim-audit` | `research-core` |
+| Verification | Audit a paper, workbook, brief, or `AGENTS.md` | `doc-audit` | `research-core` |
+| Verification | Re-derive a result that shifted after pushback | `reality-check` | `research-core` |
+| Verification | Format a claim for a second model CLI or subagent | `cross-validate` | `research-core` |
+| Verification | Check whether recent rounds made progress | `round-planner` | `research-core` |
+| Pipeline | Create or rewrite a `Pipeline/` code map | `write-pipeline` | `research-core` |
+| Pipeline | Check a `Pipeline/` doc against code (read-only) | `check-pipeline` | `research-core` |
+| Pipeline | Edit source code from a `Pipeline/` doc or audit | `apply-pipeline` | `research-core` |
+| Citations | Verify one paper before adding a citation | `verify-citation` | `research-core` |
+| Citations | Verify one paper, append BibTeX, and distill notes | `ingest-paper` | `research-lit` |
+| Citations | Audit all LaTeX citations and claims in parallel | `audit-citations` | `research-lit` |
+| Experiments | Run code and log SHA, seed, diff, and outputs | `run-experiment` | `research-experiments` |
+| Experiments | Check physical, mathematical, or convergence gates | `experiment-gate` | `research-experiments` |
+| Experiments | Check LaTeX figures for staleness or hash mismatch | `check-figures` | `research-experiments` |
+
 ## Running helper linters manually
 
 From your project root, run the plugin helpers using the clone path recorded in `.agents/plugins.json`:
 
 ```bash
 python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py
+python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py --enable-pack research-lit
+python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py --disable-pack research-lit
 python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/run_logged.py --tail 10
 python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/check_figures.py .
 python3 /path/to/antigravity-for-researchers/plugins/research-lit/scripts/check_bib.py .

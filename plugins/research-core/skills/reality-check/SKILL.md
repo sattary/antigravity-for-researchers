@@ -1,6 +1,6 @@
 ---
 name: reality-check
-description: Re-derive a contested or pushed-back claim in isolation from the definitions to catch sycophantic capitulation. Use when a result is disputed or when an answer changed after user pushback.
+description: Re-derive a disputed claim from definitions in an isolated subagent to catch sycophantic capitulation. Run whenever an answer changed after user pushback.
 ---
 
 # reality-check

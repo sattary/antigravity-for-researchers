@@ -1,6 +1,6 @@
 ---
 name: run-experiment
-description: Run a numerical simulation, solver, or benchmark through run_logged.py so every run appends git SHA, dirty diff hash, seed, command, runtime, and SHA-256 of outputs to runs/ledger.jsonl. Use before generating figures or numbers meant for workbook.tex or brief.tex.
+description: Execute a numerical simulation or benchmark via run_logged.py to append git SHA, diff hash, seed, command, runtime, and output SHA-256 to runs/ledger.jsonl.
 ---
 
 # run-experiment: provenance-tracked numerical runs

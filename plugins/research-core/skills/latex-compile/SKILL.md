@@ -1,6 +1,6 @@
 ---
 name: latex-compile
-description: Compile a LaTeX document and fix every error plus aesthetic issue (overfull/underfull boxes, widows, alignment, fonts) for a clean PDF and log. Uses latexrun when installed (with a fresh pdflatex fallback) so stale logs never hide warnings, and reformats layout rather than rewording content.
+description: Compile a .tex document with latexrun (or fresh pdflatex fallback) and fix errors and layout warnings (overfull boxes, widows, alignment) without rewording prose.
 ---
 
 # latex-compile

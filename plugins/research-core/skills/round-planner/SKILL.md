@@ -1,6 +1,6 @@
 ---
 name: round-planner
-description: Decide whether the last round of work actually advanced the project or entered a loop, and specify the single next task if it did not. Use when a thread has run several rounds, feels busy without progressing, or before starting another long calculation.
+description: Evaluate whether recent rounds advanced the project or looped, and select the single next task. Run after several busy rounds or before starting another long calculation.
 ---
 
 # round-planner

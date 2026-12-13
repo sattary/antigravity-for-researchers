@@ -1,6 +1,6 @@
 ---
 name: overleaf-sync
-description: Sync a local git clone of a shared Overleaf project under Overleaf/ (status, pull, diff, and guarded publish) without erasing collaborators' work.
+description: Sync a local git clone under Overleaf/ (status, pull, diff, guarded publish) without overwriting collaborator work.
 ---
 
 # overleaf-sync

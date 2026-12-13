@@ -1,6 +1,6 @@
 ---
 name: ingest-paper
-description: Verify a paper by DOI, arXiv ID, or local PDF, append a deduplicated BibTeX entry, and distill assumptions, key equations, and notation translated to AGENTS.md Conventions without pasting raw prose into workbook.tex.
+description: Verify one paper by DOI, arXiv ID, or PDF, append a deduplicated BibTeX entry, and distill notation and equations into workbook.tex.
 ---
 
 # ingest-paper: verify metadata and record convention-matched notes

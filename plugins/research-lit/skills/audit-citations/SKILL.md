@@ -1,6 +1,6 @@
 ---
 name: audit-citations
-description: Check LaTeX and BibTeX consistency offline with check_bib.py, then run audit_citations.py via run_workflow to verify metadata and attributed claims across Antigravity's scientific-literature skills or web search. Run before submitting a paper, brief, or workbook chapter.
+description: Audit an entire LaTeX/BibTeX manuscript offline with check_bib.py, then verify cited metadata and claims in parallel via audit_citations.py before submission.
 ---
 
 # audit-citations: offline BibTeX checks and claim grounding

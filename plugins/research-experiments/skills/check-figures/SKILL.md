@@ -1,6 +1,6 @@
 ---
 name: check-figures
-description: Scan LaTeX documents for \includegraphics targets, verify provenance against .agents/figure-map.tsv or runs/ledger.jsonl, and catch missing files, hash mismatches, or figures older than their generator scripts. Run before compiling a paper/brief or promoting a research branch.
+description: Check LaTeX \includegraphics targets against .agents/figure-map.tsv and runs/ledger.jsonl for missing files, hash mismatches, or stale figures before compiling or promoting.
 ---
 
 # check-figures: verify every plot comes from current code

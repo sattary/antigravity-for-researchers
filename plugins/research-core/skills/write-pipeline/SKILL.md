@@ -1,6 +1,6 @@
 ---
 name: write-pipeline
-description: Write or refresh a Pipeline/ markdown map documenting the calculation and code flow of any large code (notebook, engine, or multi-pass script), cross-referenced to workbook.tex.
+description: Create or rewrite a Pipeline/ markdown code map for a large notebook or multi-pass engine, cross-referenced to workbook.tex.
 ---
 
 # write-pipeline: document the pipeline of any large code
