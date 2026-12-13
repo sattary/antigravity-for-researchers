@@ -1,4 +1,13 @@
 {
+  "session-brief": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/session-brief.py",
+        "timeout": 10
+      }
+    ]
+  },
   "safety-guard": {
     "PreToolUse": [
       {

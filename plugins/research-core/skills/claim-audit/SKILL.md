@@ -103,7 +103,15 @@ exact strength before building on them.
 For any headline that moves a frontier, spawn an isolated read-only subagent using Antigravity's
 `define_subagent` (`EnableWriteTools: false`) + `invoke_subagent` with `Model: "pro"` (or the
 built-in `research` subagent), using the rubric in [references/claim-auditor.md](./references/claim-auditor.md).
-For multi-axis claims, fan out independent axis checks in parallel with `run_workflow`.
+For multi-axis claims, invoke [audit_claim.py](../../workflows/audit_claim.py) via `run_workflow` to fan out the three orthogonal read-only angles (`Computed-Object Ledger`, `Check-Body Falsifier`, `Status and Circularity Auditor`) in parallel:
+
+```python
+run_workflow(
+    ScriptPath="<plugin-root>/workflows/audit_claim.py",
+    Args={"claim": "<drafted claim verbatim>", "artifacts": ["<script>", "<log>"]},
+    Description="Parallel multi-angle claim audit",
+)
+```
 
 Pass the subagent **only**:
 - Artifact paths (script, log, data file, conventions section in `AGENTS.md`).

@@ -65,10 +65,7 @@ bash <skill-dir>/selftest.sh                        # must print 0 failed
 
 ### 2. Sweep into a claim ledger (no verdicts yet)
 
-For documents over ~400 lines, fan out read-only subagents in parallel (one per `\section` / `##`
-heading using `invoke_subagent` or `run_workflow` with `EnableWriteTools: false` and the rubric in
-[references/doc-sweeper.md](./references/doc-sweeper.md)), then merge rows. Hand each sweeper the
-**label universe** printed by `doc_lint.sh [0]`.
+For documents over ~400 lines or repeatable full-document sweeps, invoke [audit_doc.py](../../workflows/audit_doc.py) via `run_workflow` (which runs `doc_lint.sh`, sweeps load-bearing claims, and verifies them in parallel), or fan out read-only subagents manually (one per `\section` / `##` heading using `invoke_subagent` with `EnableWriteTools: false` and [references/doc-sweeper.md](./references/doc-sweeper.md)). Hand each sweeper the **label universe** printed by `doc_lint.sh [0]`.
 
 Row schema:
 
@@ -90,10 +87,7 @@ Record an evidence class per row:
 
 ### 4. Fresh-context read (Antigravity isolated subagents)
 
-Spawn isolated read-only subagents (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent`
-with `Model: "pro"`, or `run_workflow` for parallel claims) using the rubric in
-[references/doc-auditor.md](./references/doc-auditor.md) on top load-bearing rows (3 at standard depth,
-all at full). Give each reader **only**:
+Spawn isolated read-only subagents (`define_subagent` with `EnableWriteTools: false`, `invoke_subagent` with `Model: "pro"`) or invoke [audit_doc.py](../../workflows/audit_doc.py) via `run_workflow(ScriptPath="<plugin-root>/workflows/audit_doc.py", Args={"doc_path": "<file>", "report_path": "audits/YYYY-MM-DD-<slug>.md"})` using [references/doc-auditor.md](./references/doc-auditor.md) on top load-bearing rows (3 at standard depth, all at full). Give each reader **only**:
 - The bare claim quoted verbatim from the document (never a sibling paraphrase).
 - `file:lines`.
 - Conventions path and evidence paths.

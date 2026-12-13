@@ -40,16 +40,17 @@ When run from a local clone, `bootstrap.sh` scaffolds the selected project files
 
 ## Hooks and safety
 
-`plugins/research-core/hooks.json` enforces four lifecycle guards:
+`plugins/research-core/hooks.json` enforces five lifecycle hooks:
 
-1. **`safety-guard` (`PreToolUse`)**: Parses shell commands with `shlex` (ignoring quoted commit messages and `echo` strings, while checking `$(...)`, backticks, and `sh -c`/`bash -c`) to prompt with `force_ask` on destructive or bulk commands (`rm`, `mv`, `rmdir`, `git reset --hard`, `git push --force`, `git add .`, `git add ./`) and returns `deny` on `write_file`, `edit_file`, or unquoted shell redirections targeting globs in `.agents/protected-paths.txt`.
-2. **`pipeline-guard` (`PostToolUse` + `PreInvocation`)**: Records `write_file`/`edit_file` edits to `Pipeline/*.md` (excluding `Pipeline/README.md`) or watched code directories (`numerics/` by default, configurable via `.agents/pipeline-dirs.txt`) into scratch state on `PostToolUse`, then injects a `systemMessage` reminder on the next `PreInvocation`.
-3. **`context-checkpoint` (`PreInvocation`)**: Fires a debounced `systemMessage` reminder every `AGY_CHECKPOINT_STEPS` steps (default `80`) to run the `session-checkpoint` skill before `/compact`.
-4. **`promise-checker` (`Stop`)**: Reads `transcriptPath` JSONL for the latest turn, catches performative persistence phrases when no write tool or mutating shell command (including file redirections or file-writing Python one-liners) ran, checks `handoff/hx.sh lint` if present, and guards on `continuationActive` to prevent loops.
+1. **`session-brief` (`SessionStart`)**: Injects one compact workspace brief (git branch and dirty count, next task heading from `next-session-prompts.md`, `OPEN` handoff rows for `antigravity`, pipeline map status, and `AGENTS.md` size warning) when starting in a research repo.
+2. **`safety-guard` (`PreToolUse`)**: Parses shell commands with `shlex` (ignoring quoted commit messages and `echo` strings, while checking `$(...)`, backticks, and `sh -c`/`bash -c`) to prompt with `force_ask` on destructive or bulk commands (`rm`, `mv`, `rmdir`, `git reset --hard`, `git push --force`, `git add .`, `git add ./`) and returns `deny` on `write_file`, `edit_file`, or unquoted shell redirections targeting globs in `.agents/protected-paths.txt`.
+3. **`pipeline-guard` (`PostToolUse` + `PreInvocation`)**: Records `write_file`/`edit_file` edits to `Pipeline/*.md` (excluding `Pipeline/README.md`) or watched code directories (`numerics/` by default, configurable via `.agents/pipeline-dirs.txt`) into scratch state on `PostToolUse`, then injects a `systemMessage` reminder on the next `PreInvocation`.
+4. **`context-checkpoint` (`PreInvocation`)**: Fires a debounced `systemMessage` reminder every `AGY_CHECKPOINT_STEPS` steps (default `80`) to run the `session-checkpoint` skill before `/compact`.
+5. **`promise-checker` (`Stop`)**: Reads `transcriptPath` JSONL for the latest turn, catches performative persistence phrases when no write tool or mutating shell command (including file redirections or file-writing Python one-liners) ran, checks `handoff/hx.sh lint` if present, and guards on `continuationActive` to prevent loops.
 
 ## Research skills and Antigravity integrations
 
-- **Rigor and auditing**: `simple-case-gate`, `claim-audit`, `doc-audit`, `reality-check`, `cross-validate`, and `round-planner` skills. Load-bearing audits spawn isolated read-only Antigravity subagents (`EnableWriteTools: false`, `Model: "pro"`, or `research`) with zero session narrative, or fan out via `run_workflow`.
+- **Rigor and auditing**: `simple-case-gate`, `claim-audit`, `doc-audit`, `reality-check`, `cross-validate`, and `round-planner` skills. Load-bearing audits spawn isolated read-only Antigravity subagents (`EnableWriteTools: false`, `Model: "pro"`, or `research`) with zero session narrative, or fan out via `run_workflow` scripts (`plugins/research-core/workflows/audit_claim.py` and `plugins/research-core/workflows/audit_doc.py`).
 - **LaTeX, Overleaf, and continuity**: `latex-compile` (prefers `latexrun --latex-cmd=lualatex` with fresh `pdflatex` fallback), `sync-brief`, `overleaf-sync` (optional `Overleaf/` git sync), `session-checkpoint` (run before `/compact`), and `safe-commit` (enforces explicit staging and branch protection).
 - **Citations**: `verify-citation` delegates to Antigravity's built-in `scientific-literature` skills (`citation-checker`, `literature-search-openalex`, `literature-search-arxiv`) when installed, falling back to `search_web` across two independent databases.
 - **Built-in Antigravity commands**: Use `/plan` before multi-file changes, `/compact` after running `session-checkpoint`, and `/schedule` for recurring background tasks.
@@ -59,6 +60,7 @@ When run from a local clone, `bootstrap.sh` scaffolds the selected project files
 From your project root, run the plugin helpers using the clone path recorded in `.agents/plugins.json`:
 
 ```bash
+python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/doc-audit/doc_lint.sh <file>
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/claim-audit/gate_audit.sh <script>
 bash /path/to/antigravity-for-researchers/plugins/research-core/hooks/pipeline-coverage.sh

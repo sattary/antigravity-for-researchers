@@ -184,7 +184,7 @@ targeted line ranges and can miss downstream corrections.
 ## Numerics
 
 - Primary engine: [e.g., Python + numpy/mpmath, or Julia]
-- Environment and run command: [e.g., `python3 -m pytest` or `.venv/bin/python script.py`]
+- Environment and run command: [e.g., `python3 -m pytest` or `.venv/bin/python <script>.py`]
 - Route long-running stdout to `numerics/` logs (gitignored) and commit validated scripts.
 
 ## Pipeline workflow

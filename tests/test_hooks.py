@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -802,6 +804,270 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertEqual(cur_branch, "main")
             gl_content_v3 = subprocess.check_output(["git", f"--git-dir={gl}", "show", "main:file.txt"], text=True)
             self.assertEqual(gl_content_v3, "v3\n")
+
+
+class SessionBriefTests(unittest.TestCase):
+    """Verify SessionStart briefing hook on non-research and AFR workspaces."""
+
+    def test_silent_on_non_research_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rc, out, err = run_hook(
+                ["python3", "./hooks/session-brief.py"],
+                {"cwd": tmp, "hookEventName": "SessionStart"},
+                cwd=RESEARCH_CORE,
+            )
+            self.assertEqual((rc, out, err), (0, {}, ""))
+
+    def test_brief_reports_git_next_task_handoff_pipeline_and_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            subprocess.run(["git", "init", "-b", "research/test", str(ws)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=str(ws), check=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=str(ws), check=True)
+            (ws / "AGENTS.md").write_text("# AGENTS\n" + ("x" * 21000), encoding="utf-8")
+            (ws / "next-session-prompts.md").write_text(
+                "## Prompt A -- Prove Lemma 2 <- NEXT\n\n## Tooling reminders\n# DONE\n## Prompt Z -- Old\n",
+                encoding="utf-8",
+            )
+            (ws / "handoff").mkdir()
+            (ws / "handoff" / "INBOX.md").write_text(
+                "\n".join(
+                    [
+                        "| id | from -> to | status | subject |",
+                        "|---|---|---|---|",
+                        r"| 2026-12-01-01 | codex (Codex) -> antigravity (Gemini) | OPEN | Check \| sign |",
+                        "| 2026-12-01-02 | antigravity (Gemini) -> codex (Codex) | OPEN | Outgoing |",
+                        "| 2026-12-01-03 | codex -> antigravity | CLOSED | Done |",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "pipeline-map.tsv").write_text(
+                "numerics/a.py\tPipeline/missing.md\n", encoding="utf-8"
+            )
+            (ws / "Pipeline").mkdir()
+            (ws / "Pipeline" / "README.md").write_text("# README\n", encoding="utf-8")
+            (ws / "Pipeline" / "orphan.md").write_text("# orphan\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    "git",
+                    "add",
+                    "AGENTS.md",
+                    "next-session-prompts.md",
+                    "handoff/INBOX.md",
+                    ".agents/pipeline-map.tsv",
+                    "Pipeline/README.md",
+                    "Pipeline/orphan.md",
+                ],
+                cwd=str(ws),
+                check=True,
+            )
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(ws), check=True, capture_output=True)
+            (ws / "dirty.txt").write_text("untracked\n", encoding="utf-8")
+
+            rc, out, err = run_hook(
+                ["python3", "./hooks/session-brief.py"],
+                {"cwd": str(ws), "hookEventName": "SessionStart"},
+                cwd=RESEARCH_CORE,
+            )
+            self.assertEqual(rc, 0, err)
+            msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("research/test (1 dirty file)", msg)
+            self.assertIn("Prompt A -- Prove Lemma 2 <- NEXT", msg)
+            self.assertIn("1 OPEN for antigravity (2026-12-01-01; 2 total OPEN)", msg)
+            self.assertIn("missing_doc=1", msg)
+            self.assertIn("orphan=1", msg)
+            self.assertIn("approaching 24 KB rule cap", msg)
+
+
+class WorkflowScriptsTests(unittest.TestCase):
+    """Verify run_workflow scripts compile with top-level await and run cleanly."""
+
+    def _run_top_level_await(self, script_path: Path, namespace: dict[str, Any]) -> None:
+        src = script_path.read_text(encoding="utf-8")
+        code = compile(src, str(script_path), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+
+        async def _runner() -> None:
+            res = eval(code, namespace)
+            if asyncio.iscoroutine(res):
+                await res
+
+        asyncio.run(_runner())
+
+    def test_audit_claim_workflow(self) -> None:
+        script_file = RESEARCH_CORE / "workflows" / "audit_claim.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            code_path = ws / "numerics" / "check.py"
+            code_path.parent.mkdir(parents=True)
+            code_path.write_text(
+                "def gate(label, ok):\n    assert ok, label\n\ngate('symmetry passes', True)\n",
+                encoding="utf-8",
+            )
+            (ws / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+
+            recorded_prompts: list[str] = []
+            logs: list[str] = []
+
+            async def fake_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
+                recorded_prompts.append(prompt or "")
+                verdict = "OVERCLAIMED" if role == "Check-Body Falsifier" else "SUPPORTED"
+                return {
+                    "angle": role,
+                    "verdict": verdict,
+                    "weakest_supported_claim": "symmetry check passed on literal True",
+                    "findings": ["vacuous gate body"] if verdict == "OVERCLAIMED" else [],
+                    "vacuous_checks": ["symmetry passes"] if verdict == "OVERCLAIMED" else [],
+                    "missing_evidence": [],
+                }
+
+            async def fake_parallel(items, fn):
+                return await asyncio.gather(*(fn(item) for item in items))
+
+            ns = {
+                "__file__": str(script_file),
+                "WORKSPACES": (str(ws),),
+                "args": {
+                    "claim": "Exact symmetry proved for all N",
+                    "artifacts": ["numerics/check.py"],
+                    "report_path": "audits/claim-report.md",
+                },
+                "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
+                "phase": lambda name: logs.append(f"PHASE:{name}"),
+                "agent": fake_agent,
+                "parallel": fake_parallel,
+            }
+            self._run_top_level_await(script_file, ns)
+            res = ns["result"]
+            self.assertEqual(res["overall_verdict"], "OVERCLAIMED")
+            self.assertTrue(res["disagreement"])
+            self.assertEqual(res["gate_audit_exit"], 0)
+            self.assertEqual(len(recorded_prompts), 3)
+            self.assertTrue((ws / "audits" / "claim-report.md").is_file())
+            report_txt = (ws / "audits" / "claim-report.md").read_text(encoding="utf-8")
+            self.assertIn("DISAGREEMENT across angles", report_txt)
+
+            # Empty artifacts must raise ValueError.
+            ns_bad = dict(ns, args={"claim": "x", "artifacts": []})
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_bad)
+
+    def test_audit_doc_workflow(self) -> None:
+        script_file = RESEARCH_CORE / "workflows" / "audit_doc.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            doc = ws / "notes.md"
+            original_text = "# Notes\n\nTheorem proved for all cases.\n"
+            doc.write_text(original_text, encoding="utf-8")
+            (ws / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+
+            logs: list[str] = []
+
+            async def fake_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
+                if role and role.startswith("Sweep "):
+                    return {
+                        "claims": [
+                            {
+                                "id": "C1",
+                                "where": "L3",
+                                "claim": "Theorem proved for all cases.",
+                                "evidence": ["notes.md"],
+                            }
+                        ]
+                    }
+                return {
+                    "id": "C1",
+                    "verdict": "UNSUPPORTED",
+                    "type_as_written": "UNTYPED",
+                    "weakest_supported_statement": "Assertion appears without proof.",
+                    "safe_to_rely_on": "no -- supply derivation",
+                    "breaks": ["[BLOCKING] No proof linked"],
+                    "drift": "none",
+                    "unstated_assumptions": ["domain unspecified"],
+                    "not_checked": "external scripts",
+                }
+
+            async def fake_parallel(items, fn):
+                return await asyncio.gather(*(fn(item) for item in items))
+
+            ns = {
+                "__file__": str(script_file),
+                "WORKSPACES": (str(ws),),
+                "args": {
+                    "doc_path": "notes.md",
+                    "report_path": "audits/doc-report.md",
+                },
+                "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
+                "phase": lambda name: logs.append(f"PHASE:{name}"),
+                "agent": fake_agent,
+                "parallel": fake_parallel,
+            }
+            self._run_top_level_await(script_file, ns)
+            res = ns["result"]
+            self.assertEqual(res["doc_lint_exit"], 0)
+            self.assertEqual(len(res["audited"]), 1)
+            self.assertEqual(res["audited"][0]["verdict"], "UNSUPPORTED")
+            self.assertTrue((ws / "audits" / "doc-report.md").is_file())
+            self.assertEqual(doc.read_text(encoding="utf-8"), original_text)
+
+
+class DoctorTests(unittest.TestCase):
+    """Verify doctor.py catches broken workspaces and passes clean ones."""
+
+    def test_doctor_on_bootstrapped_and_broken_workspaces(self) -> None:
+        doctor = RESEARCH_CORE / "scripts" / "doctor.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            proj.mkdir()
+            answers = "\n".join(["Wave Test", "Bob", "y", "n", "n", "y", "y"]) + "\n"
+            env = os.environ.copy()
+            env["BOOTSTRAP_STDIN"] = "1"
+            p_boot = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
+                input=answers,
+                text=True,
+                cwd=str(proj),
+                env=env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(p_boot.returncode, 0, p_boot.stderr + p_boot.stdout)
+
+            p_ok = subprocess.run(
+                ["python3", str(doctor), str(proj), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            report_ok = json.loads(p_ok.stdout)
+            self.assertTrue(report_ok["ok"])
+            self.assertEqual(report_ok["counts"]["FAIL"], 0)
+
+            # Break plugins.json, AGENTS.md size, pipeline map, and handoff hx.sh.
+            (proj / ".agents" / "plugins.json").write_text("{bad json", encoding="utf-8")
+            (proj / "AGENTS.md").write_text("# AGENTS\n" + ("a" * 24500), encoding="utf-8")
+            (proj / ".agents" / "pipeline-map.tsv").write_text(
+                "numerics/a.py\tPipeline/missing.md\n", encoding="utf-8"
+            )
+            hx = proj / "handoff" / "hx.sh"
+            hx.write_text("#!/bin/sh\necho 'FAIL: stub'\nexit 1\n", encoding="utf-8")
+            hx.chmod(0o755)
+
+            p_bad = subprocess.run(
+                ["python3", str(doctor), str(proj), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_bad.returncode, 1, p_bad.stdout + p_bad.stderr)
+            report_bad = json.loads(p_bad.stdout)
+            statuses = {c["name"]: c["status"] for c in report_bad["checks"]}
+            for fail_name in ("plugins.json", "AGENTS.md", "doc-lint", "pipeline-coverage", "handoff-lint"):
+                self.assertEqual(statuses[fail_name], "FAIL", fail_name)
 
 
 if __name__ == "__main__":

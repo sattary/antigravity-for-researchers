@@ -1,0 +1,232 @@
+"""Antigravity run_workflow script for parallel multi-angle claim auditing."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+from typing import Any
+
+VERDICT_RANK = {"WRONG": 3, "UNVERIFIABLE": 2, "OVERCLAIMED": 1, "SUPPORTED": 0}
+
+ANGLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "angle": {"type": "string"},
+        "verdict": {
+            "type": "string",
+            "enum": ["SUPPORTED", "OVERCLAIMED", "WRONG", "UNVERIFIABLE"],
+        },
+        "weakest_supported_claim": {"type": "string"},
+        "findings": {"type": "array", "items": {"type": "string"}},
+        "vacuous_checks": {"type": "array", "items": {"type": "string"}},
+        "missing_evidence": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [
+        "angle",
+        "verdict",
+        "weakest_supported_claim",
+        "findings",
+        "vacuous_checks",
+        "missing_evidence",
+    ],
+}
+
+ANGLES: tuple[tuple[str, str], ...] = (
+    (
+        "Computed-Object Ledger",
+        "Build a left-to-right ledger mapping literal symbols constructed in code, "
+        "actual mathematical restrictions proved/sampled, and nouns in the drafted claim. "
+        "Flag any noun not literally constructed in code or any hand-assigned assumption.",
+    ),
+    (
+        "Check-Body Falsifier",
+        "Inspect every check body against its label and state the weakest statement that "
+        "makes the body pass. Flag vacuous checks (true for every input of its type, "
+        "evaluated where it cannot bite, or testing typing rather than mathematics).",
+    ),
+    (
+        "Status and Circularity Auditor",
+        "Audit the drafted claim's strength/status tag against project conventions, "
+        "hunt circularity where the conclusion is assumed upstream, and list concrete "
+        "missing evidence required to license the claim as drafted.",
+    ),
+)
+
+
+def _resolve_workspace() -> Path:
+    ws_tuple = globals().get("WORKSPACES")
+    if isinstance(ws_tuple, (tuple, list)) and ws_tuple:
+        return Path(str(ws_tuple[0]))
+    return Path.cwd()
+
+
+def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
+    explicit = params.get("plugin_root")
+    if isinstance(explicit, str) and explicit.strip():
+        p = Path(explicit)
+        return p if p.is_absolute() else (ws / p)
+    file_var = globals().get("__file__")
+    if isinstance(file_var, str) and file_var.strip():
+        candidate = Path(file_var).resolve().parent.parent
+        if (candidate / "plugin.json").is_file():
+            return candidate
+    plugins_cfg = ws / ".agents" / "plugins.json"
+    if plugins_cfg.is_file():
+        try:
+            data = json.loads(plugins_cfg.read_text(encoding="utf-8"))
+            for entry in data.get("entries", []):
+                raw_path = entry.get("path", "") if isinstance(entry, dict) else ""
+                if not raw_path:
+                    continue
+                base = Path(raw_path)
+                if not base.is_absolute():
+                    base = ws / base
+                for cand in (base / "research-core", base):
+                    if (cand / "plugin.json").is_file():
+                        return cand
+        except Exception:
+            pass
+    return None
+
+
+def _pick_script(ws: Path, params: dict[str, Any], artifacts: list[str]) -> Path | None:
+    explicit = params.get("script")
+    candidates = [explicit] if isinstance(explicit, str) and explicit.strip() else []
+    candidates.extend(a for a in artifacts if Path(a).suffix.lower() in {".py", ".sh", ".jl"})
+    for raw in candidates:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = ws / p
+        if p.is_file():
+            return p
+    return None
+
+
+params: dict[str, Any] = dict(args) if "args" in globals() and isinstance(args, dict) else {}
+claim = str(params.get("claim") or "").strip()
+raw_artifacts = params.get("artifacts")
+if not claim:
+    raise ValueError("audit_claim requires a non-empty 'claim' in Args")
+if not isinstance(raw_artifacts, list) or not [a for a in raw_artifacts if isinstance(a, str) and a.strip()]:
+    raise ValueError("audit_claim requires a non-empty 'artifacts' list in Args")
+artifacts = [a.strip() for a in raw_artifacts if isinstance(a, str) and a.strip()]
+
+conventions = str(params.get("conventions") or "AGENTS.md").strip()
+model = str(params.get("model") or "pro").strip()
+agent_type = str(params.get("agent_type") or "research").strip()
+report_path_raw = str(params.get("report_path") or "").strip()
+
+ws = _resolve_workspace()
+plugin_root = _resolve_plugin_root(ws, params)
+
+phase("Pre-filter")
+gate_rc: int | None = None
+gate_output = "gate_audit.sh not run (no script or plugin root)."
+script_path = _pick_script(ws, params, artifacts)
+gate_audit = (plugin_root / "skills" / "claim-audit" / "gate_audit.sh") if plugin_root else None
+if script_path and gate_audit and gate_audit.is_file():
+    proc = subprocess.run(
+        ["bash", str(gate_audit), str(script_path)],
+        cwd=str(ws),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    gate_rc = proc.returncode
+    gate_output = (proc.stdout + proc.stderr).strip() or f"exit {gate_rc} (no output)"
+    log(f"gate_audit.sh exit={gate_rc} on {script_path}")
+else:
+    log("Skipping gate_audit.sh pre-filter (script or plugin root unavailable)")
+
+conv_path = Path(conventions) if Path(conventions).is_absolute() else (ws / conventions)
+conv_line = f"- Conventions: {conventions}\n" if conv_path.is_file() else ""
+artifacts_block = "\n".join(f"- {a}" for a in artifacts)
+
+phase("Parallel adversarial audit")
+
+
+def _build_angle_prompt(spec: tuple[str, str]) -> str:
+    angle_name, instruction = spec
+    return (
+        f"You are an isolated, read-only claim auditor.\n"
+        f"Assigned angle: {angle_name}\n"
+        f"Task: {instruction}\n\n"
+        f"Drafted claim verbatim:\n{claim}\n\n"
+        f"Artifacts to inspect (read directly from disk):\n{artifacts_block}\n"
+        f"{conv_line}\n"
+        f"gate_audit.sh pre-filter (exit={gate_rc}):\n{gate_output[:4000]}\n\n"
+        "Set field 'angle' to the assigned angle name. Do not invent facts or skip reading artifacts."
+    )
+
+
+angle_results = await parallel(
+    ANGLES,
+    lambda spec: agent(
+        prompt=_build_angle_prompt(spec),
+        schema=ANGLE_SCHEMA,
+        role=spec[0],
+        type_name=agent_type,
+        model=model,
+    ),
+)
+
+phase("Aggregate")
+verdicts = [str(r.get("verdict") or "UNVERIFIABLE") for r in angle_results]
+overall_verdict = max(verdicts, key=lambda v: VERDICT_RANK.get(v, -1))
+disagreement = len(set(verdicts)) > 1
+
+lines = [
+    "# Claim Audit Report",
+    "",
+    f"- **Drafted claim:** {claim}",
+    f"- **Overall verdict:** `{overall_verdict}`"
+    + (" (DISAGREEMENT across angles; preserved below)" if disagreement else ""),
+    f"- **gate_audit.sh exit:** `{gate_rc}`",
+    "- **Artifacts:** " + ", ".join(f"`{a}`" for a in artifacts),
+    "",
+    "| Angle | Verdict | Weakest supported statement |",
+    "|---|---|---|",
+]
+for item in angle_results:
+    lines.append(
+        f"| {item.get('angle', '')} | `{item.get('verdict', '')}` | "
+        f"{str(item.get('weakest_supported_claim', '')).replace('|', '/')} |"
+    )
+
+for item in angle_results:
+    lines.extend(["", f"## {item.get('angle', 'Angle')} (`{item.get('verdict', '')}`)"])
+    for label, key in (
+        ("Findings", "findings"),
+        ("Vacuous checks", "vacuous_checks"),
+        ("Missing evidence", "missing_evidence"),
+    ):
+        entries = item.get(key) or []
+        lines.append(f"### {label}")
+        if entries:
+            lines.extend(f"- {e}" for e in entries)
+        else:
+            lines.append("- none")
+
+report_md = "\n".join(lines) + "\n"
+written_report: str | None = None
+if report_path_raw:
+    out_path = Path(report_path_raw)
+    if not out_path.is_absolute():
+        out_path = ws / out_path
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(report_md, encoding="utf-8")
+    written_report = str(out_path)
+    log(f"Wrote claim audit report to {written_report}")
+
+result: dict[str, Any] = {
+    "claim": claim,
+    "overall_verdict": overall_verdict,
+    "disagreement": disagreement,
+    "gate_audit_exit": gate_rc,
+    "angles": angle_results,
+    "report_path": written_report,
+}
+log(f"Overall verdict: {overall_verdict} (disagreement={disagreement})")
+print(json.dumps(result, indent=2))
