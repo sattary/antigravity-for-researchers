@@ -323,37 +323,45 @@ def check_handoff_lint(project_dir: Path) -> dict[str, str]:
 
 
 def check_git_repo(project_dir: Path) -> dict[str, str]:
-    proc = subprocess.run(
-        ["git", "rev-parse", "--is-inside-work-tree"],
-        cwd=str(project_dir),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    )
-    if proc.returncode != 0:
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "--is-inside-work-tree"],
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return _finding(
+                "git-repo",
+                "WARN",
+                "not a git repository",
+                "Run: git init",
+            )
+        branch = subprocess.run(
+            ["git", "branch", "--show-current"],
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
         return _finding(
             "git-repo",
             "WARN",
-            "not a git repository",
-            "Run: git init",
+            "git unavailable or unreadable directory",
+            "Verify workspace directory permissions and git installation.",
         )
-    branch = subprocess.run(
-        ["git", "branch", "--show-current"],
-        cwd=str(project_dir),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    ).stdout.strip()
-    dirty = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=str(project_dir),
-        capture_output=True,
-        text=True,
-        timeout=5,
-        check=False,
-    ).stdout.strip()
     if not branch and dirty:
         return _finding(
             "git-repo",
@@ -381,6 +389,20 @@ def check_git_repo(project_dir: Path) -> dict[str, str]:
 def run_doctor(project_dir: Path) -> dict[str, Any]:
     """Run all workspace checks and return structured summary."""
     root = project_dir.resolve()
+    if not root.is_dir():
+        return {
+            "project_dir": str(root),
+            "ok": False,
+            "counts": {"PASS": 0, "WARN": 0, "FAIL": 1},
+            "checks": [
+                _finding(
+                    "project-dir",
+                    "FAIL",
+                    f"directory does not exist: {root}",
+                    "Pass an existing workspace directory.",
+                )
+            ],
+        }
     checks = [
         check_plugins_json(root),
         check_agents_md(root),

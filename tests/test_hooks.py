@@ -159,6 +159,11 @@ class SafetyGuardTests(unittest.TestCase):
                 "xargs sh -c 'rm /tmp/x'",
                 r"find . -exec sh -c 'rm {}' \;",
                 "git push origin +main",
+                "git push --force-with-lease=main",
+                "git add -Av",
+                "git add -uv",
+                "bash -c -- 'rm -rf /tmp/x'",
+                "xargs --max-args 1 rm -rf /tmp/x",
             ]
             for cmd in risky_cmds:
                 rc, out, _ = run_hook(
@@ -447,6 +452,7 @@ class PromiseCheckerTests(unittest.TestCase):
                 {"name": "run_command", "args": {"CommandLine": "echo hi > notes.txt"}},
                 {"name": "run_command", "args": {"CommandLine": 'python3 -c \'open("notes.txt", "w").write("x")\''}},
                 {"name": "run_command", "args": {"CommandLine": "echo done && git commit -m x"}},
+                {"name": "run_command", "args": {"CommandLine": "echo x > /dev/null_fake"}},
             ):
                 self._write_transcript(
                     tr,
@@ -1108,11 +1114,38 @@ class WorkflowScriptsTests(unittest.TestCase):
             self.assertTrue((ws / "audits" / "doc-report.md").is_file())
             self.assertEqual(doc.read_text(encoding="utf-8"), original_text)
 
-            # report_path == doc_path must refuse without overwriting doc_path.
-            ns_overwrite = dict(ns, args={"doc_path": "notes.md", "report_path": "notes.md"})
-            with self.assertRaises(ValueError):
-                self._run_top_level_await(script_file, ns_overwrite)
-            self.assertEqual(doc.read_text(encoding="utf-8"), original_text)
+            # report_path == doc_path or conventions must refuse without overwriting.
+            for bad_rep in ("notes.md", "AGENTS.md"):
+                orig_target = (ws / bad_rep).read_text(encoding="utf-8")
+                ns_overwrite = dict(ns, args={"doc_path": "notes.md", "report_path": bad_rep})
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_overwrite)
+                self.assertEqual((ws / bad_rep).read_text(encoding="utf-8"), orig_target)
+
+            # None/empty verdict normalizes to UNVERIFIABLE (no empty backticks).
+            async def none_verdict_agent(**kwargs):
+                return {
+                    "id": "C1",
+                    "verdict": None,
+                    "type_as_written": "UNTYPED",
+                    "weakest_supported_statement": "Assertion appears without proof.",
+                    "safe_to_rely_on": "no",
+                    "breaks": [],
+                    "drift": "none",
+                    "unstated_assumptions": [],
+                    "not_checked": "none",
+                }
+
+            ns_none = dict(
+                ns,
+                args={"doc_path": "notes.md", "claims": [{"id": "C1", "where": "L3", "claim": "x", "evidence": []}], "report_path": "audits/none-rep.md"},
+                agent=none_verdict_agent,
+            )
+            self._run_top_level_await(script_file, ns_none)
+            none_md = (ws / "audits" / "none-rep.md").read_text(encoding="utf-8")
+            self.assertIn("`UNVERIFIABLE`", none_md)
+            self.assertNotIn("``", none_md)
+            self.assertNotIn("`None`", none_md)
 
             # max_claims <= 0 must raise ValueError.
             for bad_max in (0, -1):
@@ -1192,6 +1225,20 @@ class DoctorTests(unittest.TestCase):
             empty_statuses = {c["name"]: c["status"] for c in json.loads(p_empty_ws.stdout)["checks"]}
             self.assertEqual(empty_statuses["AGENTS.md"], "FAIL")
             self.assertEqual(empty_statuses["pipeline-coverage"], "WARN")
+
+            # Non-existent project_dir fails cleanly with project-dir FAIL and valid JSON.
+            missing_dir = Path(tmp) / "does_not_exist_dir"
+            p_missing = subprocess.run(
+                ["python3", str(doctor), str(missing_dir), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_missing.returncode, 1)
+            miss_rep = json.loads(p_missing.stdout)
+            self.assertFalse(miss_rep["ok"])
+            self.assertEqual(miss_rep["checks"][0]["name"], "project-dir")
+            self.assertEqual(miss_rep["checks"][0]["status"], "FAIL")
 
             # Dirty detached HEAD in proj warns instead of passing git-repo.
             subprocess.run(["git", "config", "user.name", "Bob"], cwd=str(proj), check=True)
@@ -1420,6 +1467,18 @@ class ResearchExperimentsTests(unittest.TestCase):
             )[0]
             self.assertEqual(enoexec_row["tag"], "badexec")
             self.assertEqual(enoexec_row["exit_code"], 126)
+
+            # Non-existent --cwd exits 2 cleanly and must NOT create directories.
+            missing_cwd = Path(tmp) / "no_such_cwd"
+            p_no_cwd = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(missing_cwd), "--", "true"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_no_cwd.returncode, 2)
+            self.assertIn("working directory does not exist", p_no_cwd.stderr)
+            self.assertFalse(missing_cwd.exists())
 
             # Symlinked --cwd paired with absolute --out under symlink normalizes cleanly.
             link_ws = Path(tmp) / "link_ws"
@@ -1734,6 +1793,75 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(adv_by_fig["figures/fig_sh.pdf"]["reason"], "STALE")
             self.assertEqual(adv_by_fig["figures/fig_both.pdf"]["reason"], "STALE")
             self.assertEqual(adv_by_fig["figures/missing_star.pdf"]["reason"], "MISSING_FILE")
+
+            # Non-existent project_dir fails cleanly with MISSING_PROJECT_DIR (exit 1).
+            p_miss_proj = subprocess.run(
+                ["python3", str(check_figs), str(Path(tmp) / "no_such_proj"), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_miss_proj.returncode, 1)
+            self.assertEqual(json.loads(p_miss_proj.stdout)["figures"][0]["reason"], "MISSING_PROJECT_DIR")
+
+            # \includegraphics *, Beamer <2>[...], multi-option [...][...], and run["cwd"] subdir ledger.
+            sub_fig = ws / "sub" / "figs" / "f.pdf"
+            sub_fig.parent.mkdir(parents=True)
+            sub_fig.write_bytes(b"%PDF-sub-original\n")
+            sub_ledger = ws / "runs" / "sub_ledger.jsonl"
+            subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--cwd",
+                    str(ws / "sub"),
+                    "--ledger",
+                    str(sub_ledger),
+                    "--out",
+                    "figs/f.pdf",
+                    "--",
+                    "python3",
+                    "-c",
+                    "pass",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            sub_fig.write_bytes(b"%PDF-sub-tampered\n")
+            sub_tex = ws / "sub_test.tex"
+            sub_tex.write_text(
+                "\n".join(
+                    [
+                        r"\includegraphics *[width=1cm]{figures/missing_space_star.pdf}",
+                        r"\includegraphics<2>[width=1cm]{figures/missing_beamer.pdf}",
+                        r"\includegraphics[width=1cm][draft]{figures/missing_multi.pdf}",
+                        r"\includegraphics{sub/figs/f.pdf}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            p_sub = subprocess.run(
+                [
+                    "python3",
+                    str(check_figs),
+                    str(ws),
+                    "--tex",
+                    "sub_test.tex",
+                    "--ledger",
+                    str(sub_ledger),
+                    "--json",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_sub.returncode, 1)
+            sub_by_fig = {item["figure"]: item for item in json.loads(p_sub.stdout)["figures"]}
+            self.assertEqual(sub_by_fig["figures/missing_space_star.pdf"]["reason"], "MISSING_FILE")
+            self.assertEqual(sub_by_fig["figures/missing_beamer.pdf"]["reason"], "MISSING_FILE")
+            self.assertEqual(sub_by_fig["figures/missing_multi.pdf"]["reason"], "MISSING_FILE")
+            self.assertEqual(sub_by_fig["sub/figs/f.pdf"]["reason"], "HASH_MISMATCH")
 
 
 if __name__ == "__main__":

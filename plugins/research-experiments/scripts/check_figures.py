@@ -18,7 +18,7 @@ INTERPRETER_RE = re.compile(
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 GRAPHICS_PATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}")
 INCLUDE_MACRO_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([^\s%{}]+)")
-INCLUDE_GRAPHICS_CMD_RE = re.compile(r"\\includegraphics\*?(?![A-Za-z])")
+INCLUDE_GRAPHICS_CMD_RE = re.compile(r"\\includegraphics(?:\s*\*)?(?![A-Za-z])")
 PY_ARG_FLAGS = frozenset({"-W", "-X", "-Q", "--check-hash-based-pycs"})
 SH_ARG_FLAGS = frozenset({"-o", "+o"})
 
@@ -89,15 +89,21 @@ def extract_graphics_targets(tex_path: Path) -> tuple[list[str], list[str]]:
     n = len(cleaned)
     for match in INCLUDE_GRAPHICS_CMD_RE.finditer(cleaned):
         pos = match.end()
-        while pos < n and cleaned[pos].isspace():
-            pos += 1
-        if pos < n and cleaned[pos] == "[":
-            opt = _consume_balanced(cleaned, pos, "[", "]")
-            if opt is None:
-                continue
-            pos = opt[1]
+        while pos < n:
             while pos < n and cleaned[pos].isspace():
                 pos += 1
+            if pos < n and cleaned[pos] == "<":
+                ov = _consume_balanced(cleaned, pos, "<", ">")
+                if ov is None:
+                    break
+                pos = ov[1]
+            elif pos < n and cleaned[pos] == "[":
+                opt = _consume_balanced(cleaned, pos, "[", "]")
+                if opt is None:
+                    break
+                pos = opt[1]
+            else:
+                break
         arg = _consume_balanced(cleaned, pos, "{", "}")
         if arg is None:
             continue
@@ -218,14 +224,25 @@ def load_successful_runs(
             continue
         if not isinstance(run, dict) or run.get("exit_code") != 0:
             continue
+        run_cwd_raw = run.get("cwd")
+        run_cwd = (
+            Path(run_cwd_raw)
+            if isinstance(run_cwd_raw, str) and run_cwd_raw.strip()
+            else project_dir
+        )
         for out in run.get("outputs") or []:
             if not isinstance(out, dict) or not isinstance(out.get("path"), str):
                 continue
             raw_out = out["path"]
             latest[raw_out] = (run, out)
-            cand = Path(raw_out) if Path(raw_out).is_absolute() else (project_dir / raw_out)
+            cand = Path(raw_out) if Path(raw_out).is_absolute() else (run_cwd / raw_out)
             if cand.exists():
                 latest[normalize_rel(cand, project_dir)] = (run, out)
+            try:
+                lex_rel = Path(os.path.abspath(cand)).relative_to(Path(os.path.abspath(project_dir))).as_posix()
+                latest[lex_rel] = (run, out)
+            except ValueError:
+                pass
     return latest
 
 
@@ -298,6 +315,21 @@ def check_figures(
 ) -> dict[str, Any]:
     """Audit all referenced figures for existence, staleness, and ledger SHA match."""
     root = project_dir.resolve()
+    if not root.is_dir():
+        return {
+            "project_dir": str(root),
+            "ok": False,
+            "counts": {"PASS": 0, "WARN": 0, "FAIL": 1},
+            "figures": [
+                {
+                    "figure": str(root),
+                    "tex": "",
+                    "status": "FAIL",
+                    "reason": "MISSING_PROJECT_DIR",
+                    "detail": f"project directory does not exist: {root}",
+                }
+            ],
+        }
     seed_tex = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
     scans = expand_tex_closure(seed_tex, root)
     fig_map = load_figure_map(map_path or (root / ".agents" / "figure-map.tsv"), root)
@@ -386,7 +418,13 @@ def check_figures(
 
             if fig_rel in ledger_runs:
                 run, _ = ledger_runs[fig_rel]
-                script = _script_from_command(run.get("command") or [], root)
+                run_cwd_raw = run.get("cwd")
+                run_base = (
+                    Path(run_cwd_raw)
+                    if isinstance(run_cwd_raw, str) and run_cwd_raw.strip() and Path(run_cwd_raw).is_dir()
+                    else root
+                )
+                script = _script_from_command(run.get("command") or [], run_base)
                 if script is not None and script.stat().st_mtime > fig_mtime:
                     results.append(
                         {

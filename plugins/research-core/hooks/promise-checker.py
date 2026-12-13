@@ -186,7 +186,7 @@ def has_output_redirect(command_line: str) -> bool:
                 i = j + 1
                 continue
             rest = command_line[j:].lstrip()
-            if not rest.startswith("/dev/null"):
+            if not re.match(r"^/dev/null(?=$|[\s;&|<>])", rest):
                 return True
         i += 1
     return bool(re.search(r"\|\s*tee\b", command_line))

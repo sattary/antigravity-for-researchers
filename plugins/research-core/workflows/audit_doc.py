@@ -154,7 +154,8 @@ if not raw_doc:
     raise ValueError("audit_doc requires 'doc_path' in Args")
 
 ws = _resolve_workspace()
-doc_file = Path(raw_doc)
+doc_expanded = os.path.expanduser(raw_doc)
+doc_file = Path(doc_expanded)
 if not doc_file.is_absolute():
     doc_file = ws / doc_file
 if not doc_file.is_file():
@@ -166,6 +167,8 @@ except ValueError:
     doc_rel = str(doc_file)
 
 conventions = str(params.get("conventions") or "AGENTS.md").strip()
+conv_expanded = os.path.expanduser(conventions)
+conv_path = Path(conv_expanded) if Path(conv_expanded).is_absolute() else (ws / conv_expanded)
 raw_max_claims = params.get("max_claims")
 max_claims = int(raw_max_claims) if raw_max_claims is not None else 5
 if max_claims <= 0:
@@ -178,8 +181,11 @@ if report_path_raw:
     out_path = Path(os.path.expanduser(report_path_raw))
     if not out_path.is_absolute():
         out_path = ws / out_path
-    if out_path.resolve() == doc_file.resolve():
-        raise ValueError(f"report_path must not overwrite doc_path: {doc_file}")
+    protected = {doc_file.resolve()}
+    if conv_path.is_file():
+        protected.add(conv_path.resolve())
+    if out_path.resolve() in protected:
+        raise ValueError(f"report_path must not overwrite source or conventions: {out_path}")
 plugin_root = _resolve_plugin_root(ws, params)
 
 phase("Lint pre-filter")
@@ -229,7 +235,6 @@ else:
 if not claims:
     raise ValueError(f"No claims extracted for {doc_rel}")
 
-conv_path = Path(conventions) if Path(conventions).is_absolute() else (ws / conventions)
 conv_note = f"Conventions path: {conventions}\n" if conv_path.is_file() else ""
 
 phase("Parallel fresh-context verification")
@@ -276,15 +281,17 @@ lines = [
 for row in audited_rows:
     cid = str(row.get("id", ""))
     where = str(claims_by_id.get(cid, {}).get("where", ""))
+    norm_v = str(row.get("verdict") or "").strip() or "UNVERIFIABLE"
     lines.append(
-        f"| {_md_cell(cid)} | {_md_cell(where)} | `{_md_cell(row.get('verdict', ''))}` | "
+        f"| {_md_cell(cid)} | {_md_cell(where)} | `{_md_cell(norm_v)}` | "
         f"{_md_cell(row.get('type_as_written', ''))} | {_md_cell(row.get('safe_to_rely_on', ''))} | "
         f"{_md_cell(row.get('weakest_supported_statement', ''))} |"
     )
 
 for row in audited_rows:
     cid = str(row.get("id", ""))
-    lines.extend(["", f"## {cid} (`{row.get('verdict', '')}`)"])
+    norm_v = str(row.get("verdict") or "").strip() or "UNVERIFIABLE"
+    lines.extend(["", f"## {cid} (`{norm_v}`)"])
     lines.append(f"- **Drift:** {row.get('drift', 'none')}")
     lines.append(f"- **Not checked:** {row.get('not_checked', 'unspecified')}")
     breaks = row.get("breaks") or []

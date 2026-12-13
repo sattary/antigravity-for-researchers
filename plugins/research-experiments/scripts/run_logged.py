@@ -149,6 +149,9 @@ def cmd_run(
     note: Optional[str],
 ) -> int:
     """Execute ``command`` in ``cwd``, hash outputs, append JSONL record, return exit code."""
+    if not cwd.is_dir():
+        print(f"ERROR: working directory does not exist: {cwd}", file=sys.stderr)
+        return 2
     git_info = capture_git_state(cwd)
     started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     t0 = time.monotonic()

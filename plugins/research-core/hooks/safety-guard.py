@@ -35,7 +35,26 @@ WRAPPER_ARG_FLAGS = {
     "nice": frozenset({"-n", "--adjustment"}),
     "timeout": frozenset({"-k", "--kill-after", "-s", "--signal"}),
 }
-XARGS_ARG_FLAGS = frozenset({"-I", "-L", "-n", "-P", "-d", "-E", "-a", "-s"})
+XARGS_ARG_FLAGS = frozenset(
+    {
+        "-I",
+        "-L",
+        "-n",
+        "-P",
+        "-d",
+        "-E",
+        "-a",
+        "-s",
+        "--max-args",
+        "--replace",
+        "--max-procs",
+        "--delimiter",
+        "--eof",
+        "--arg-file",
+        "--max-chars",
+        "--max-lines",
+    }
+)
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 DOT_SLASH_RE = re.compile(r"^\./*$")
 
@@ -352,8 +371,11 @@ def extract_shell_c_payloads(argv: list[str]) -> list[str]:
     if exe in SHELL_EXECUTABLES:
         for idx, tok in enumerate(cmd[1:], start=1):
             if tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]:
-                if idx + 1 < len(cmd):
-                    return [cmd[idx + 1]]
+                k = idx + 1
+                if k < len(cmd) and cmd[k] == "--":
+                    k += 1
+                if k < len(cmd):
+                    return [cmd[k]]
         return []
     if exe == "xargs":
         return extract_shell_c_payloads(_xargs_inner(cmd[1:]))
@@ -408,13 +430,18 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
             return "git checkout --"
         if sub == "push" and any(
             a in {"--force", "--force-with-lease", "--force-if-includes"}
+            or a.startswith("--force-with-lease=")
+            or a.startswith("--force-if-includes=")
             or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
             or a.startswith("+")
             for a in sub_args
         ):
             return "git push --force/-f"
         if sub == "add" and any(
-            a in {"-A", "--all", "*", "-u", "--update"} or DOT_SLASH_RE.match(a) for a in sub_args
+            a in {"-A", "--all", "*", "-u", "--update"}
+            or (a.startswith("-") and not a.startswith("--") and ("A" in a[1:] or "u" in a[1:]))
+            or DOT_SLASH_RE.match(a)
+            for a in sub_args
         ):
             return "git add . / ./ / * / -A / -u"
     return None
