@@ -6,14 +6,19 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 from typing import Any, Optional
 
 IMAGE_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".eps", ".svg")
-INTERPRETERS = frozenset({"python", "python3", "sh", "bash", "julia", "rscript"})
+INTERPRETER_RE = re.compile(
+    r"^(?:python(?:\d+(?:\.\d+)*)?|pypy\d*|sh|bash|zsh|dash|julia|rscript)$"
+)
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 GRAPHICS_PATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}")
-INCLUDE_GRAPHICS_RE = re.compile(r"\\includegraphics(?:\[[^\]]*\])?\{([^}]+)\}")
+INCLUDE_MACRO_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([^\s%{}]+)")
+INCLUDE_GRAPHICS_CMD_RE = re.compile(r"\\includegraphics(?![A-Za-z])")
 
 
 def sha256_file(path: Path) -> str:
@@ -28,7 +33,46 @@ def sha256_file(path: Path) -> str:
 
 
 def strip_tex_comments(text: str) -> str:
-    return "\n".join(re.sub(r"(?<!\\)%.*$", "", line) for line in text.splitlines())
+    return "\n".join(re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", line) for line in text.splitlines())
+
+
+def _consume_balanced(
+    text: str,
+    pos: int,
+    open_ch: str,
+    close_ch: str,
+) -> Optional[tuple[str, int]]:
+    """Read a balanced ``[...]`` or ``{...}`` group starting at ``pos``."""
+    n = len(text)
+    if pos >= n or text[pos] != open_ch:
+        return None
+    depth = 1
+    brace_depth = 0
+    i = pos + 1
+    while i < n and depth > 0:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if open_ch == "[":
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth > 0:
+                brace_depth -= 1
+            elif brace_depth == 0:
+                if ch == "[":
+                    depth += 1
+                elif ch == "]":
+                    depth -= 1
+        else:
+            if ch == open_ch:
+                depth += 1
+            elif ch == close_ch:
+                depth -= 1
+        i += 1
+    if depth != 0:
+        return None
+    return text[pos + 1 : i - 1], i
 
 
 def extract_graphics_targets(tex_path: Path) -> tuple[list[str], list[str]]:
@@ -40,12 +84,63 @@ def extract_graphics_targets(tex_path: Path) -> tuple[list[str], list[str]]:
             paths.append(item.strip())
 
     targets: list[str] = []
-    for raw in INCLUDE_GRAPHICS_RE.findall(cleaned):
-        target = raw.strip()
+    n = len(cleaned)
+    for match in INCLUDE_GRAPHICS_CMD_RE.finditer(cleaned):
+        pos = match.end()
+        while pos < n and cleaned[pos].isspace():
+            pos += 1
+        if pos < n and cleaned[pos] == "[":
+            opt = _consume_balanced(cleaned, pos, "[", "]")
+            if opt is None:
+                continue
+            pos = opt[1]
+            while pos < n and cleaned[pos].isspace():
+                pos += 1
+        arg = _consume_balanced(cleaned, pos, "{", "}")
+        if arg is None:
+            continue
+        target = arg[0].strip()
         if not target or (target.startswith("<") and target.endswith(">")):
             continue
         targets.append(target)
     return paths, targets
+
+
+def expand_tex_closure(initial_tex: list[Path], root: Path) -> list[Path]:
+    """Traverse ``\\input`` and ``\\include`` closure starting from ``initial_tex``."""
+    queue: list[Path] = []
+    seen: set[Path] = set()
+    ordered: list[Path] = []
+
+    for p in initial_tex:
+        abs_p = (p if p.is_absolute() else (root / p)).resolve()
+        if abs_p.is_file() and abs_p not in seen:
+            seen.add(abs_p)
+            queue.append(abs_p)
+
+    idx = 0
+    while idx < len(queue):
+        cur = queue[idx]
+        idx += 1
+        ordered.append(cur)
+        cleaned = strip_tex_comments(cur.read_text(encoding="utf-8", errors="replace"))
+        for g1, g2 in INCLUDE_MACRO_RE.findall(cleaned):
+            raw_ref = (g1 or g2).strip()
+            if not raw_ref:
+                continue
+            for base_dir in (cur.parent, root):
+                cand = Path(raw_ref)
+                base_cand = cand if cand.is_absolute() else (base_dir / cand)
+                resolved: Optional[Path] = None
+                for trial in (base_cand, Path(f"{base_cand}.tex")):
+                    if trial.is_file():
+                        resolved = trial.resolve()
+                        break
+                if resolved is not None and resolved not in seen:
+                    seen.add(resolved)
+                    queue.append(resolved)
+                    break
+    return ordered
 
 
 def resolve_figure_file(
@@ -126,17 +221,48 @@ def load_successful_runs(ledger_path: Path) -> dict[str, tuple[dict[str, Any], d
 
 
 def _script_from_command(cmd: list[Any], project_dir: Path) -> Optional[Path]:
-    for tok in cmd:
-        if not isinstance(tok, str) or not tok or tok.startswith("-"):
+    tokens = [tok for tok in cmd if isinstance(tok, str) and tok]
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok):
+            idx += 1
             continue
-        if Path(tok).name.lower() in INTERPRETERS:
+        if Path(tok).name.lower() == "env":
+            idx += 1
+            while idx < len(tokens) and tokens[idx].startswith("-"):
+                flag = tokens[idx]
+                idx += 1
+                if flag in {"-u", "--unset", "-C", "--chdir"} and idx < len(tokens):
+                    idx += 1
             continue
-        cand = Path(tok)
-        if not cand.is_absolute():
-            cand = project_dir / cand
-        if cand.is_file():
-            return cand.resolve()
-    return None
+        break
+
+    if idx >= len(tokens):
+        return None
+    head = tokens[idx]
+    if INTERPRETER_RE.match(Path(head).name.lower()):
+        idx += 1
+        while idx < len(tokens):
+            tok = tokens[idx]
+            if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
+                return None
+            if tok == "-m" and idx + 1 < len(tokens):
+                mod_rel = tokens[idx + 1].replace(".", "/")
+                for suffix in (f"{mod_rel}.py", f"{mod_rel}/__main__.py"):
+                    mod_path = project_dir / suffix
+                    if mod_path.is_file():
+                        return mod_path.resolve()
+                return None
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            cand = Path(tok) if Path(tok).is_absolute() else (project_dir / tok)
+            return cand.resolve() if cand.is_file() else None
+        return None
+
+    cand = Path(head) if Path(head).is_absolute() else (project_dir / head)
+    return cand.resolve() if cand.is_file() else None
 
 
 def check_figures(
@@ -147,25 +273,30 @@ def check_figures(
 ) -> dict[str, Any]:
     """Audit all referenced figures for existence, staleness, and ledger SHA match."""
     root = project_dir.resolve()
-    scans = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
+    seed_tex = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
+    scans = expand_tex_closure(seed_tex, root)
     fig_map = load_figure_map(map_path or (root / ".agents" / "figure-map.tsv"), root)
     ledger_runs = load_successful_runs(ledger_path or (root / "runs" / "ledger.jsonl"))
 
-    seen: dict[str, tuple[str, Path, list[str]]] = {}
+    parsed_docs: list[tuple[Path, str, list[str]]] = []
+    global_gpaths: list[str] = []
+    for tex_abs in scans:
+        gpaths, targets = extract_graphics_targets(tex_abs)
+        for gp in gpaths:
+            if gp not in global_gpaths:
+                global_gpaths.append(gp)
+        parsed_docs.append((tex_abs, normalize_rel(tex_abs, root), targets))
+
+    seen: set[str] = set()
     results: list[dict[str, Any]] = []
 
-    for tex in scans:
-        tex_abs = tex if tex.is_absolute() else (root / tex)
-        if not tex_abs.is_file():
-            continue
-        gpaths, targets = extract_graphics_targets(tex_abs)
-        tex_rel = normalize_rel(tex_abs, root)
+    for tex_abs, tex_rel, targets in parsed_docs:
         for raw_target in targets:
-            resolved = resolve_figure_file(raw_target, tex_abs.parent, root, gpaths)
+            resolved = resolve_figure_file(raw_target, tex_abs.parent, root, global_gpaths)
             key = normalize_rel(resolved, root) if resolved else raw_target
             if key in seen:
                 continue
-            seen[key] = (tex_rel, tex_abs, gpaths)
+            seen.add(key)
 
             if resolved is None:
                 results.append(
@@ -181,6 +312,22 @@ def check_figures(
 
             fig_rel = normalize_rel(resolved, root)
             fig_mtime = resolved.stat().st_mtime
+
+            # Never mask ledger SHA mismatches behind .agents/figure-map.tsv.
+            if fig_rel in ledger_runs:
+                _, out_meta = ledger_runs[fig_rel]
+                recorded_sha = out_meta.get("sha256")
+                if recorded_sha and sha256_file(resolved) != recorded_sha:
+                    results.append(
+                        {
+                            "figure": fig_rel,
+                            "tex": tex_rel,
+                            "status": "FAIL",
+                            "reason": "HASH_MISMATCH",
+                            "detail": "file modified since last successful run_logged entry",
+                        }
+                    )
+                    continue
 
             if fig_rel in fig_map:
                 gen_raw = fig_map[fig_rel]
@@ -220,20 +367,7 @@ def check_figures(
                 continue
 
             if fig_rel in ledger_runs:
-                run, out_meta = ledger_runs[fig_rel]
-                recorded_sha = out_meta.get("sha256")
-                current_sha = sha256_file(resolved)
-                if recorded_sha and current_sha != recorded_sha:
-                    results.append(
-                        {
-                            "figure": fig_rel,
-                            "tex": tex_rel,
-                            "status": "FAIL",
-                            "reason": "HASH_MISMATCH",
-                            "detail": "file modified since last successful run_logged entry",
-                        }
-                    )
-                    continue
+                run, _ = ledger_runs[fig_rel]
                 script = _script_from_command(run.get("command") or [], root)
                 if script is not None and script.stat().st_mtime > fig_mtime:
                     results.append(

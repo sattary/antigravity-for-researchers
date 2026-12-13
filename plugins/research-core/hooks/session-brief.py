@@ -63,7 +63,9 @@ def git_summary(cwd: Path) -> str:
     branch = "detached"
     if header.startswith("## "):
         rest = header[3:].strip()
-        if rest.startswith("No commits yet on "):
+        if rest.startswith("HEAD (no branch)"):
+            branch = "detached"
+        elif rest.startswith("No commits yet on "):
             branch = rest[len("No commits yet on ") :].strip()
         elif "..." in rest:
             branch = rest.split("...", 1)[0].strip()

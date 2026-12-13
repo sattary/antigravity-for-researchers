@@ -106,6 +106,13 @@ def check_agents_md(project_dir: Path) -> dict[str, str]:
         )
     text = agents.read_text(encoding="utf-8", errors="replace")
     size = agents.stat().st_size
+    if size == 0 or not text.strip():
+        return _finding(
+            "AGENTS.md",
+            "FAIL",
+            "AGENTS.md is empty",
+            "Re-run scripts/bootstrap.sh or populate AGENTS.md.",
+        )
     if size >= AGENTS_CAP_BYTES:
         return _finding(
             "AGENTS.md",
@@ -269,6 +276,7 @@ def check_pipeline_coverage(project_dir: Path) -> dict[str, str]:
     proc = subprocess.run(
         ["bash", str(cov_script)],
         cwd=str(project_dir),
+        env=dict(os.environ, PIPELINE_ROOT=str(project_dir)),
         capture_output=True,
         text=True,
         timeout=20,
@@ -346,6 +354,13 @@ def check_git_repo(project_dir: Path) -> dict[str, str]:
         timeout=5,
         check=False,
     ).stdout.strip()
+    if not branch and dirty:
+        return _finding(
+            "git-repo",
+            "WARN",
+            "uncommitted changes on detached HEAD",
+            "Checkout or create a research/<topic> or feature/<topic> branch.",
+        )
     if branch in {"main", "master"} and dirty:
         return _finding(
             "git-repo",

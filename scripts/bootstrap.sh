@@ -208,15 +208,16 @@ else
         fi
     fi
 
+    if [ "$NUMERICS" -eq 1 ]; then
+        INCLUDE_ONLY='"research-core", "research-experiments"'
+        PACK_LABEL="research-core, research-experiments"
+    else
+        INCLUDE_ONLY='"research-core"'
+        PACK_LABEL="research-core"
+    fi
+
     if [ -n "$PLUGIN_ROOT" ]; then
         PLUGIN_ROOT_JSON=$(json_esc "$PLUGIN_ROOT")
-        if [ "$NUMERICS" -eq 1 ]; then
-            INCLUDE_ONLY='"research-core", "research-experiments"'
-            PACK_LABEL="research-core, research-experiments"
-        else
-            INCLUDE_ONLY='"research-core"'
-            PACK_LABEL="research-core"
-        fi
         cat > .agents/plugins.json <<EOF
 {
   "entries": [
@@ -229,7 +230,17 @@ else
 EOF
         say "  ok   .agents/plugins.json -> $PLUGIN_ROOT ($PACK_LABEL)"
     else
-        core starter/.agents/plugins.json .agents/plugins.json
+        cat > .agents/plugins.json <<EOF
+{
+  "entries": [
+    {
+      "path": "/path/to/antigravity-for-researchers/plugins",
+      "include_only": [$INCLUDE_ONLY]
+    }
+  ]
+}
+EOF
+        say "  ok   .agents/plugins.json ($PACK_LABEL)"
         say "  note: update the path in .agents/plugins.json to your local clone of"
         say "        https://github.com/sattary/antigravity-for-researchers (plugins/),"
         say "        or install research-core globally into ~/.gemini/config/plugins/."

@@ -888,6 +888,18 @@ class SessionBriefTests(unittest.TestCase):
             self.assertIn("orphan=1", msg)
             self.assertIn("approaching 24 KB rule cap", msg)
 
+            # Detached HEAD reports detached instead of HEAD.
+            subprocess.run(["git", "add", "dirty.txt"], cwd=str(ws), check=True)
+            subprocess.run(["git", "commit", "-m", "clean"], cwd=str(ws), check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "--detach"], cwd=str(ws), check=True, capture_output=True)
+            rc_det, out_det, err_det = run_hook(
+                ["python3", "./hooks/session-brief.py"],
+                {"cwd": str(ws), "hookEventName": "SessionStart"},
+                cwd=RESEARCH_CORE,
+            )
+            self.assertEqual(rc_det, 0, err_det)
+            self.assertIn("Git: detached (clean)", out_det["injectSteps"][0]["systemMessage"]["systemMessage"])
+
 
 class WorkflowScriptsTests(unittest.TestCase):
     """Verify run_workflow scripts compile with top-level await and run cleanly."""
@@ -961,6 +973,46 @@ class WorkflowScriptsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self._run_top_level_await(script_file, ns_bad)
 
+            # Inline mode (__file__ omitted) skips disabled entry; unknown verdict -> UNVERIFIABLE; pipes/newlines escaped.
+            decoy_root = ws / "decoy_plugins" / "research-core" / "skills" / "claim-audit"
+            decoy_root.mkdir(parents=True)
+            (ws / "decoy_plugins" / "research-core" / "plugin.json").write_text('{"name":"research-core"}', encoding="utf-8")
+            (decoy_root / "gate_audit.sh").write_text("#!/bin/sh\necho DECOY_RAN\n", encoding="utf-8")
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "./decoy_plugins", "enabled": False, "include_only": ["research-core"]}]}),
+                encoding="utf-8",
+            )
+
+            async def bogus_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
+                return {
+                    "angle": role,
+                    "verdict": "BOGUS" if role == "Check-Body Falsifier" else "SUPPORTED",
+                    "weakest_supported_claim": "line1\nline2 | pipe",
+                    "findings": [],
+                    "vacuous_checks": [],
+                    "missing_evidence": [],
+                }
+
+            ns_inline = {
+                "WORKSPACES": (str(ws),),
+                "args": {
+                    "claim": "Claim | a\nb",
+                    "artifacts": ["numerics/check.py"],
+                    "report_path": "audits/inline-claim.md",
+                },
+                "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
+                "phase": lambda name: logs.append(f"PHASE:{name}"),
+                "agent": bogus_agent,
+                "parallel": fake_parallel,
+            }
+            self._run_top_level_await(script_file, ns_inline)
+            res_inline = ns_inline["result"]
+            self.assertEqual(res_inline["overall_verdict"], "UNVERIFIABLE")
+            self.assertIsNone(res_inline["gate_audit_exit"])
+            inline_md = (ws / "audits" / "inline-claim.md").read_text(encoding="utf-8")
+            self.assertIn(r"line1 line2 \| pipe", inline_md)
+
     def test_audit_doc_workflow(self) -> None:
         script_file = RESEARCH_CORE / "workflows" / "audit_doc.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -1019,6 +1071,33 @@ class WorkflowScriptsTests(unittest.TestCase):
             self.assertTrue((ws / "audits" / "doc-report.md").is_file())
             self.assertEqual(doc.read_text(encoding="utf-8"), original_text)
 
+            # report_path == doc_path must refuse without overwriting doc_path.
+            ns_overwrite = dict(ns, args={"doc_path": "notes.md", "report_path": "notes.md"})
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_overwrite)
+            self.assertEqual(doc.read_text(encoding="utf-8"), original_text)
+
+            # max_claims <= 0 must raise ValueError.
+            for bad_max in (0, -1):
+                ns_max = dict(ns, args={"doc_path": "notes.md", "max_claims": bad_max})
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_max)
+
+            # Empty doc (doc_lint exit 3) fails fast before calling Sweep agent.
+            empty_doc = ws / "empty.md"
+            empty_doc.write_text("", encoding="utf-8")
+            called_on_empty = False
+
+            async def guard_agent(**kwargs):
+                nonlocal called_on_empty
+                called_on_empty = True
+                return {}
+
+            ns_empty = dict(ns, args={"doc_path": "empty.md"}, agent=guard_agent)
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_empty)
+            self.assertFalse(called_on_empty)
+
 
 class DoctorTests(unittest.TestCase):
     """Verify doctor.py catches broken workspaces and passes clean ones."""
@@ -1053,6 +1132,39 @@ class DoctorTests(unittest.TestCase):
             report_ok = json.loads(p_ok.stdout)
             self.assertTrue(report_ok["ok"])
             self.assertEqual(report_ok["counts"]["FAIL"], 0)
+            ok_statuses = {c["name"]: c["status"] for c in report_ok["checks"]}
+            self.assertEqual(ok_statuses["doc-lint"], "PASS")
+
+            # Empty AGENTS.md -> FAIL; dirty detached HEAD -> WARN; parent git repo must not hijack non-git child pipeline-coverage.
+            empty_ws = Path(tmp) / "parent_git" / "sub_nongit"
+            parent_git = empty_ws.parent
+            subprocess.run(["git", "init", "-b", "main", str(parent_git)], check=True, capture_output=True)
+            (parent_git / ".agents").mkdir()
+            (parent_git / ".agents" / "pipeline-map.tsv").write_text("x.py\tPipeline/missing.md\n", encoding="utf-8")
+            empty_ws.mkdir(parents=True)
+            (empty_ws / "AGENTS.md").write_text("", encoding="utf-8")
+            (empty_ws / "Pipeline").mkdir()
+            (empty_ws / "Pipeline" / "stage.md").write_text("# stage\n", encoding="utf-8")
+            p_empty_ws = subprocess.run(
+                ["python3", str(doctor), str(empty_ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_empty_ws.returncode, 1)
+            empty_statuses = {c["name"]: c["status"] for c in json.loads(p_empty_ws.stdout)["checks"]}
+            self.assertEqual(empty_statuses["AGENTS.md"], "FAIL")
+            self.assertEqual(empty_statuses["pipeline-coverage"], "WARN")
+
+            # Dirty detached HEAD in proj warns instead of passing git-repo.
+            subprocess.run(["git", "config", "user.name", "Bob"], cwd=str(proj), check=True)
+            subprocess.run(["git", "config", "user.email", "b@example.com"], cwd=str(proj), check=True)
+            subprocess.run(["git", "add", "AGENTS.md"], cwd=str(proj), check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=str(proj), check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "--detach"], cwd=str(proj), check=True, capture_output=True)
+            p_det = subprocess.run(["python3", str(doctor), str(proj), "--json"], capture_output=True, text=True, check=False)
+            det_statuses = {c["name"]: c["status"] for c in json.loads(p_det.stdout)["checks"]}
+            self.assertEqual(det_statuses["git-repo"], "WARN")
 
             # Break plugins.json, AGENTS.md size, pipeline map, and handoff hx.sh.
             (proj / ".agents" / "plugins.json").write_text("{bad json", encoding="utf-8")
@@ -1162,6 +1274,97 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(len(tail_rows), 2)
             self.assertEqual(tail_rows[1]["exit_code"], 3)
 
+            # A failed run sharing --out must NOT shadow an earlier successful run on --find.
+            subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--cwd",
+                    str(ws),
+                    "--tag",
+                    "ok_before_fail",
+                    "--out",
+                    "out/res.txt",
+                    "--",
+                    "python3",
+                    "sim.py",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--cwd",
+                    str(ws),
+                    "--tag",
+                    "fail_same_out",
+                    "--out",
+                    "out/res.txt",
+                    "--",
+                    "python3",
+                    "-c",
+                    "import sys; sys.exit(2)",
+                ],
+                check=False,
+                capture_output=True,
+            )
+            p_find_ok2 = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--find", "out/res.txt", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            find_res = json.loads(p_find_ok2.stdout)
+            self.assertEqual(find_res["status"], "MATCH")
+            self.assertEqual(find_res["run"]["tag"], "ok_before_fail")
+            self.assertEqual(find_res["run"]["exit_code"], 0)
+
+            # Missing executable exits 127 cleanly and records a ledger row.
+            p_missing_cmd = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--tag", "nocmd", "--", "afr_no_such_cmd_xyz"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_missing_cmd.returncode, 127)
+            tail_last = json.loads(
+                subprocess.check_output(
+                    ["python3", str(run_logged), "--cwd", str(ws), "--tail", "1", "--json"], text=True
+                )
+            )
+            self.assertEqual(tail_last[0]["exit_code"], 127)
+
+            # --out dir and symlink preserve path and directory metadata.
+            (ws / "outdir").mkdir()
+            sym = ws / "sym_res.txt"
+            sym.symlink_to("out/res.txt")
+            subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--out", "outdir", "--out", "sym_res.txt", "--", "python3", "-c", "pass"],
+                check=True,
+                capture_output=True,
+            )
+            dir_sym_row = json.loads(
+                subprocess.check_output(
+                    ["python3", str(run_logged), "--cwd", str(ws), "--tail", "1", "--json"], text=True
+                )
+            )[0]
+            self.assertTrue(dir_sym_row["outputs"][0]["is_dir"])
+            self.assertEqual(dir_sym_row["outputs"][1]["path"], "sym_res.txt")
+
+            # Zero-commit git repo produces distinct git_diff_sha256 for distinct staged edits.
+            zero_ws = Path(tmp) / "zero_git"
+            subprocess.run(["git", "init", "-b", "main", str(zero_ws)], check=True, capture_output=True)
+            (zero_ws / "m.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "m.py"], cwd=str(zero_ws), check=True)
+            subprocess.run(["python3", str(run_logged), "--cwd", str(zero_ws), "--", "python3", "-c", "pass"], check=True)
+            (zero_ws / "m.py").write_text("x = 2\n", encoding="utf-8")
+            subprocess.run(["git", "add", "m.py"], cwd=str(zero_ws), check=True)
+            subprocess.run(["python3", str(run_logged), "--cwd", str(zero_ws), "--", "python3", "-c", "pass"], check=True)
+            zero_rows = [json.loads(ln) for ln in (zero_ws / "runs" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertNotEqual(zero_rows[0]["git_diff_sha256"], zero_rows[1]["git_diff_sha256"])
+
     def test_check_figures_map_ledger_and_staleness(self) -> None:
         run_logged = RESEARCH_EXPERIMENTS / "scripts" / "run_logged.py"
         check_figs = RESEARCH_EXPERIMENTS / "scripts" / "check_figures.py"
@@ -1267,6 +1470,99 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(p_miss.returncode, 1)
             miss_by_fig = {item["figure"]: item for item in json.loads(p_miss.stdout)["figures"]}
             self.assertEqual(miss_by_fig["figures/missing.pdf"]["reason"], "MISSING_FILE")
+
+            # Figure in BOTH figure-map.tsv and ledger must still fail on HASH_MISMATCH when tampered.
+            (ws / "numerics" / "gen_b.py").write_text("# gen b\n", encoding="utf-8")
+            (ws / ".agents" / "figure-map.tsv").write_text(
+                "figures/plot_a.pdf\tnumerics/gen_a.py\nfigures/plot_b.pdf\tnumerics/gen_b.py\n",
+                encoding="utf-8",
+            )
+            os.utime(ws / "numerics" / "gen_b.py", (base_mtime - 10, base_mtime - 10))
+            p_both_hash = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_both_hash.returncode, 1)
+            both_by_fig = {item["figure"]: item for item in json.loads(p_both_hash.stdout)["figures"]}
+            self.assertEqual(both_by_fig["figures/plot_b.pdf"]["reason"], "HASH_MISMATCH")
+
+            # Traverse \input{sections/ch1.tex}, nested [alt={[foo]}] + space before {, and ignore \\% comments.
+            (ws / "sections").mkdir()
+            (ws / "sections" / "ch1.tex").write_text(
+                "\n".join(
+                    [
+                        r"\includegraphics[alt={[foo]}] {figures/in_ch1.pdf}",
+                        r"line \\% \includegraphics{figures/ignored_after_newline.pdf}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            tex.write_text(r"\input{sections/ch1}" + "\n", encoding="utf-8")
+            p_ch1 = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_ch1.returncode, 1)
+            ch1_by_fig = {item["figure"]: item for item in json.loads(p_ch1.stdout)["figures"]}
+            self.assertEqual(ch1_by_fig["figures/in_ch1.pdf"]["reason"], "MISSING_FILE")
+            self.assertNotIn("figures/ignored_after_newline.pdf", ch1_by_fig)
+
+            # _script_from_command handles -m pkg.mod, versioned python3.12, and ignores -c data.csv.
+            (ws / "pkg").mkdir()
+            (ws / "pkg" / "mod.py").write_text("# mod\n", encoding="utf-8")
+            (ws / "venv_bin").mkdir()
+            fake_py = ws / "venv_bin" / "python3.12"
+            fake_py.write_text("#!/bin/sh\n", encoding="utf-8")
+            (ws / "data.csv").write_text("a,b\n", encoding="utf-8")
+            (ws / "figures" / "fig_m.pdf").write_bytes(b"%PDF")
+            t_fig = (ws / "figures" / "fig_m.pdf").stat().st_mtime
+            os.utime(ws / "pkg" / "mod.py", (t_fig + 20, t_fig + 20))
+            os.utime(fake_py, (t_fig + 20, t_fig + 20))
+            os.utime(ws / "data.csv", (t_fig + 20, t_fig + 20))
+            ledger_lines = [
+                json.dumps(
+                    {
+                        "exit_code": 0,
+                        "command": ["python3", "-m", "pkg.mod"],
+                        "outputs": [{"path": "figures/fig_m.pdf", "sha256": None}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "exit_code": 0,
+                        "command": ["venv_bin/python3.12", "numerics/gen_a.py"],
+                        "outputs": [{"path": "figures/plot_a.pdf", "sha256": None}],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "exit_code": 0,
+                        "command": ["python3", "-c", "pass", "data.csv"],
+                        "outputs": [{"path": "figures/unmapped.png", "sha256": None}],
+                    }
+                ),
+            ]
+            (ws / ".agents" / "figure-map.tsv").unlink()
+            (ws / "runs").mkdir(exist_ok=True)
+            (ws / "runs" / "ledger.jsonl").write_text("\n".join(ledger_lines) + "\n", encoding="utf-8")
+            tex.write_text(
+                "\n".join(
+                    [
+                        r"\includegraphics{figures/fig_m.pdf}",
+                        r"\includegraphics{figures/plot_a.pdf}",
+                        r"\includegraphics{figures/unmapped.png}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            p_cmd = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_cmd.returncode, 1)
+            cmd_by_fig = {item["figure"]: item for item in json.loads(p_cmd.stdout)["figures"]}
+            self.assertEqual(cmd_by_fig["figures/fig_m.pdf"]["reason"], "STALE")
+            self.assertEqual(cmd_by_fig["figures/plot_a.pdf"]["reason"], "STALE")
+            self.assertEqual(cmd_by_fig["figures/unmapped.png"]["reason"], "OK")
 
 
 if __name__ == "__main__":

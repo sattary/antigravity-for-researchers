@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -72,10 +73,20 @@ def _resolve_workspace() -> Path:
     return Path.cwd()
 
 
+def _md_cell(value: Any) -> str:
+    return (
+        str(value if value is not None else "")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+    )
+
+
 def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
     explicit = params.get("plugin_root")
     if isinstance(explicit, str) and explicit.strip():
-        p = Path(explicit)
+        p = Path(os.path.expanduser(explicit))
         return p if p.is_absolute() else (ws / p)
     file_var = globals().get("__file__")
     if isinstance(file_var, str) and file_var.strip():
@@ -87,10 +98,17 @@ def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
         try:
             data = json.loads(plugins_cfg.read_text(encoding="utf-8"))
             for entry in data.get("entries", []):
-                raw_path = entry.get("path", "") if isinstance(entry, dict) else ""
-                if not raw_path:
+                if not isinstance(entry, dict) or entry.get("enabled", True) is not True:
                     continue
-                base = Path(raw_path)
+                include_only = entry.get("include_only")
+                if include_only is not None and (
+                    not isinstance(include_only, list) or "research-core" not in include_only
+                ):
+                    continue
+                raw_path = entry.get("path", "")
+                if not isinstance(raw_path, str) or not raw_path.strip():
+                    continue
+                base = Path(os.path.expanduser(raw_path))
                 if not base.is_absolute():
                     base = ws / base
                 for cand in (base / "research-core", base):
@@ -148,10 +166,20 @@ except ValueError:
     doc_rel = str(doc_file)
 
 conventions = str(params.get("conventions") or "AGENTS.md").strip()
-max_claims = int(params.get("max_claims") or 5)
+raw_max_claims = params.get("max_claims")
+max_claims = int(raw_max_claims) if raw_max_claims is not None else 5
+if max_claims <= 0:
+    raise ValueError("audit_doc requires max_claims >= 1")
 model = str(params.get("model") or "pro").strip()
 agent_type = str(params.get("agent_type") or "research").strip()
 report_path_raw = str(params.get("report_path") or "").strip()
+out_path: Path | None = None
+if report_path_raw:
+    out_path = Path(os.path.expanduser(report_path_raw))
+    if not out_path.is_absolute():
+        out_path = ws / out_path
+    if out_path.resolve() == doc_file.resolve():
+        raise ValueError(f"report_path must not overwrite doc_path: {doc_file}")
 plugin_root = _resolve_plugin_root(ws, params)
 
 phase("Lint pre-filter")
@@ -171,6 +199,10 @@ if doc_lint and doc_lint.is_file():
     lint_rc = proc.returncode
     lint_output = (proc.stdout + proc.stderr).strip() or f"exit {lint_rc} (no output)"
     log(f"doc_lint.sh exit={lint_rc} on {doc_rel}")
+    if lint_rc in (2, 3):
+        raise ValueError(f"doc_lint.sh rejected {doc_rel} with exit {lint_rc}")
+elif not doc_file.read_text(encoding="utf-8", errors="replace").strip():
+    raise ValueError(f"doc_path is empty: {doc_rel}")
 
 phase("Sweep claims")
 provided_claims = params.get("claims")
@@ -244,10 +276,10 @@ lines = [
 for row in audited_rows:
     cid = str(row.get("id", ""))
     where = str(claims_by_id.get(cid, {}).get("where", ""))
-    weakest = str(row.get("weakest_supported_statement", "")).replace("|", "/")
     lines.append(
-        f"| {cid} | {where} | `{row.get('verdict', '')}` | "
-        f"{row.get('type_as_written', '')} | {row.get('safe_to_rely_on', '')} | {weakest} |"
+        f"| {_md_cell(cid)} | {_md_cell(where)} | `{_md_cell(row.get('verdict', ''))}` | "
+        f"{_md_cell(row.get('type_as_written', ''))} | {_md_cell(row.get('safe_to_rely_on', ''))} | "
+        f"{_md_cell(row.get('weakest_supported_statement', ''))} |"
     )
 
 for row in audited_rows:
@@ -265,10 +297,7 @@ for row in audited_rows:
 
 report_md = "\n".join(lines) + "\n"
 written_report: str | None = None
-if report_path_raw:
-    out_path = Path(report_path_raw)
-    if not out_path.is_absolute():
-        out_path = ws / out_path
+if out_path is not None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(report_md, encoding="utf-8")
     written_report = str(out_path)

@@ -7,6 +7,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -29,14 +30,14 @@ def sha256_file(path: Path) -> str:
 
 
 def normalize_path(raw: str | Path, cwd: Path) -> str:
-    """Return path relative to ``cwd`` (POSIX) when inside ``cwd``, else resolved."""
+    """Return lexical POSIX path relative to ``cwd`` (preserving symlink names)."""
     p = Path(raw)
-    resolved = (cwd / p).resolve() if not p.is_absolute() else p.resolve()
-    cwd_resolved = cwd.resolve()
+    joined = Path(os.path.abspath(cwd / p)) if not p.is_absolute() else Path(os.path.abspath(p))
+    cwd_abs = Path(os.path.abspath(cwd))
     try:
-        return resolved.relative_to(cwd_resolved).as_posix()
+        return joined.relative_to(cwd_abs).as_posix()
     except ValueError:
-        return resolved.as_posix()
+        return joined.as_posix()
 
 
 def capture_git_state(cwd: Path) -> dict[str, Any]:
@@ -81,18 +82,36 @@ def capture_git_state(cwd: Path) -> dict[str, Any]:
             timeout=5,
             check=False,
         )
-        diff = subprocess.run(
-            ["git", "diff", "HEAD"],
-            cwd=str(cwd),
-            capture_output=True,
-            timeout=5,
-            check=False,
-        )
+        if head.returncode == 0:
+            diff = subprocess.run(
+                ["git", "diff", "HEAD"],
+                cwd=str(cwd),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            diff_bytes = diff.stdout
+        else:
+            staged = subprocess.run(
+                ["git", "diff", "--cached"],
+                cwd=str(cwd),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            unstaged = subprocess.run(
+                ["git", "diff"],
+                cwd=str(cwd),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            diff_bytes = staged.stdout + b"\n---\n" + unstaged.stdout
     except (OSError, subprocess.SubprocessError):
         return empty
 
     dirty = bool(status.stdout.strip())
-    diff_hash = hashlib.sha256(status.stdout + b"\n---\n" + diff.stdout).hexdigest()
+    diff_hash = hashlib.sha256(status.stdout + b"\n---\n" + diff_bytes).hexdigest()
     return {
         "git_commit": head.stdout.strip() if head.returncode == 0 else None,
         "git_branch": branch.stdout.strip() or None,
@@ -131,7 +150,15 @@ def cmd_run(
     git_info = capture_git_state(cwd)
     started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     t0 = time.monotonic()
-    proc = subprocess.run(command, cwd=str(cwd), check=False)
+    try:
+        proc = subprocess.run(command, cwd=str(cwd), check=False)
+        exit_code = proc.returncode
+    except FileNotFoundError:
+        print(f"ERROR: command not found: {command[0]}", file=sys.stderr)
+        exit_code = 127
+    except PermissionError:
+        print(f"ERROR: permission denied: {command[0]}", file=sys.stderr)
+        exit_code = 126
     duration = round(time.monotonic() - t0, 4)
 
     outputs: list[dict[str, Any]] = []
@@ -140,7 +167,9 @@ def cmd_run(
         if not target.is_absolute():
             target = cwd / target
         norm = normalize_path(target, cwd)
-        if target.is_file():
+        if target.is_dir():
+            outputs.append({"path": norm, "exists": True, "is_dir": True, "bytes": None, "sha256": None})
+        elif target.is_file():
             outputs.append(
                 {
                     "path": norm,
@@ -159,7 +188,7 @@ def cmd_run(
         "note": note,
         "cwd": str(cwd.resolve()),
         "command": command,
-        "exit_code": proc.returncode,
+        "exit_code": exit_code,
         "duration_sec": duration,
         **git_info,
         "outputs": outputs,
@@ -167,7 +196,7 @@ def cmd_run(
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     with ledger_path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry) + "\n")
-    return proc.returncode
+    return exit_code
 
 
 def find_provenance(target: Path, cwd: Path, ledger_path: Path) -> dict[str, Any]:
@@ -182,6 +211,8 @@ def find_provenance(target: Path, cwd: Path, ledger_path: Path) -> dict[str, Any
     matched_output: Optional[dict[str, Any]] = None
 
     for entry in reversed(entries):
+        if entry.get("exit_code") != 0:
+            continue
         for out in entry.get("outputs") or []:
             if not isinstance(out, dict):
                 continue
@@ -194,6 +225,8 @@ def find_provenance(target: Path, cwd: Path, ledger_path: Path) -> dict[str, Any
 
     if matched_entry is None and current_sha is not None:
         for entry in reversed(entries):
+            if entry.get("exit_code") != 0:
+                continue
             for out in entry.get("outputs") or []:
                 if isinstance(out, dict) and out.get("sha256") == current_sha:
                     matched_entry = entry

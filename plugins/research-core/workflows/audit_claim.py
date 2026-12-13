@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -61,10 +62,20 @@ def _resolve_workspace() -> Path:
     return Path.cwd()
 
 
+def _md_cell(value: Any) -> str:
+    return (
+        str(value if value is not None else "")
+        .replace("\r\n", " ")
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("|", "\\|")
+    )
+
+
 def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
     explicit = params.get("plugin_root")
     if isinstance(explicit, str) and explicit.strip():
-        p = Path(explicit)
+        p = Path(os.path.expanduser(explicit))
         return p if p.is_absolute() else (ws / p)
     file_var = globals().get("__file__")
     if isinstance(file_var, str) and file_var.strip():
@@ -76,10 +87,17 @@ def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
         try:
             data = json.loads(plugins_cfg.read_text(encoding="utf-8"))
             for entry in data.get("entries", []):
-                raw_path = entry.get("path", "") if isinstance(entry, dict) else ""
-                if not raw_path:
+                if not isinstance(entry, dict) or entry.get("enabled", True) is not True:
                     continue
-                base = Path(raw_path)
+                include_only = entry.get("include_only")
+                if include_only is not None and (
+                    not isinstance(include_only, list) or "research-core" not in include_only
+                ):
+                    continue
+                raw_path = entry.get("path", "")
+                if not isinstance(raw_path, str) or not raw_path.strip():
+                    continue
+                base = Path(os.path.expanduser(raw_path))
                 if not base.is_absolute():
                     base = ws / base
                 for cand in (base / "research-core", base):
@@ -173,14 +191,15 @@ angle_results = await parallel(
 )
 
 phase("Aggregate")
-verdicts = [str(r.get("verdict") or "UNVERIFIABLE") for r in angle_results]
-overall_verdict = max(verdicts, key=lambda v: VERDICT_RANK.get(v, -1))
-disagreement = len(set(verdicts)) > 1
+verdicts_raw = [str(r.get("verdict") or "UNVERIFIABLE") for r in angle_results]
+verdicts = [v if v in VERDICT_RANK else "UNVERIFIABLE" for v in verdicts_raw]
+overall_verdict = max(verdicts, key=lambda v: VERDICT_RANK[v])
+disagreement = len(set(verdicts_raw)) > 1
 
 lines = [
     "# Claim Audit Report",
     "",
-    f"- **Drafted claim:** {claim}",
+    f"- **Drafted claim:** {_md_cell(claim)}",
     f"- **Overall verdict:** `{overall_verdict}`"
     + (" (DISAGREEMENT across angles; preserved below)" if disagreement else ""),
     f"- **gate_audit.sh exit:** `{gate_rc}`",
@@ -191,8 +210,8 @@ lines = [
 ]
 for item in angle_results:
     lines.append(
-        f"| {item.get('angle', '')} | `{item.get('verdict', '')}` | "
-        f"{str(item.get('weakest_supported_claim', '')).replace('|', '/')} |"
+        f"| {_md_cell(item.get('angle', ''))} | `{_md_cell(item.get('verdict', ''))}` | "
+        f"{_md_cell(item.get('weakest_supported_claim', ''))} |"
     )
 
 for item in angle_results:

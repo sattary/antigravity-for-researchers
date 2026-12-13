@@ -191,7 +191,7 @@ targeted line ranges and can miss downstream corrections.
 
 When any code grows too big to hold in context, create one short living doc under
 `Pipeline/` (`write-pipeline`) that you read *before* opening the source:
-1. Map main codes in `.agents/pipeline-map.tsv` (`code<TAB>doc`) and check coverage with `pipeline-coverage.sh`.
+1. Map main codes in `.agents/pipeline-map.tsv` (`code<TAB>doc`) and check coverage with the research-core pipeline-coverage helper.
 2. Audit doc + code periodically with a read-only `pipeline-auditor` subagent (`check-pipeline`).
 3. Keep code and doc aligned (`check-pipeline` when code changes; `apply-pipeline` when doc changes).
    The `pipeline-guard` plugin hook nudges automatically on edits once a non-README `Pipeline/*.md` exists.
