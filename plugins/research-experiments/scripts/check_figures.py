@@ -18,7 +18,9 @@ INTERPRETER_RE = re.compile(
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 GRAPHICS_PATH_RE = re.compile(r"\\graphicspath\s*\{((?:\s*\{[^{}]*\})+)\s*\}")
 INCLUDE_MACRO_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([^\s%{}]+)")
-INCLUDE_GRAPHICS_CMD_RE = re.compile(r"\\includegraphics(?![A-Za-z])")
+INCLUDE_GRAPHICS_CMD_RE = re.compile(r"\\includegraphics\*?(?![A-Za-z])")
+PY_ARG_FLAGS = frozenset({"-W", "-X", "-Q", "--check-hash-based-pycs"})
+SH_ARG_FLAGS = frozenset({"-o", "+o"})
 
 
 def sha256_file(path: Path) -> str:
@@ -200,8 +202,10 @@ def load_figure_map(map_path: Path, project_dir: Path) -> dict[str, str]:
     return mapping
 
 
-def load_successful_runs(ledger_path: Path) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
-    """Return latest successful ledger ``(run, output)`` keyed by output path."""
+def load_successful_runs(
+    ledger_path: Path, project_dir: Path
+) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+    """Return latest successful ledger ``(run, output)`` keyed by lexical and resolved paths."""
     latest: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     if not ledger_path.is_file():
         return latest
@@ -215,13 +219,19 @@ def load_successful_runs(ledger_path: Path) -> dict[str, tuple[dict[str, Any], d
         if not isinstance(run, dict) or run.get("exit_code") != 0:
             continue
         for out in run.get("outputs") or []:
-            if isinstance(out, dict) and isinstance(out.get("path"), str):
-                latest[out["path"]] = (run, out)
+            if not isinstance(out, dict) or not isinstance(out.get("path"), str):
+                continue
+            raw_out = out["path"]
+            latest[raw_out] = (run, out)
+            cand = Path(raw_out) if Path(raw_out).is_absolute() else (project_dir / raw_out)
+            if cand.exists():
+                latest[normalize_rel(cand, project_dir)] = (run, out)
     return latest
 
 
 def _script_from_command(cmd: list[Any], project_dir: Path) -> Optional[Path]:
     tokens = [tok for tok in cmd if isinstance(tok, str) and tok]
+    base_dir = project_dir
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -233,7 +243,17 @@ def _script_from_command(cmd: list[Any], project_dir: Path) -> Optional[Path]:
             while idx < len(tokens) and tokens[idx].startswith("-"):
                 flag = tokens[idx]
                 idx += 1
-                if flag in {"-u", "--unset", "-C", "--chdir"} and idx < len(tokens):
+                if flag in {"-C", "--chdir"} and idx < len(tokens):
+                    d = Path(tokens[idx])
+                    base_dir = d if d.is_absolute() else (base_dir / d)
+                    idx += 1
+                elif flag.startswith("--chdir="):
+                    d = Path(flag.split("=", 1)[1])
+                    base_dir = d if d.is_absolute() else (base_dir / d)
+                elif flag.startswith("-C") and len(flag) > 2:
+                    d = Path(flag[2:])
+                    base_dir = d if d.is_absolute() else (base_dir / d)
+                elif flag in {"-u", "--unset"} and idx < len(tokens):
                     idx += 1
             continue
         break
@@ -241,27 +261,32 @@ def _script_from_command(cmd: list[Any], project_dir: Path) -> Optional[Path]:
     if idx >= len(tokens):
         return None
     head = tokens[idx]
-    if INTERPRETER_RE.match(Path(head).name.lower()):
+    exe_name = Path(head).name.lower()
+    if INTERPRETER_RE.match(exe_name):
+        is_shell = exe_name in {"sh", "bash", "zsh", "dash"}
         idx += 1
         while idx < len(tokens):
             tok = tokens[idx]
             if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
                 return None
-            if tok == "-m" and idx + 1 < len(tokens):
+            if not is_shell and tok == "-m" and idx + 1 < len(tokens):
                 mod_rel = tokens[idx + 1].replace(".", "/")
                 for suffix in (f"{mod_rel}.py", f"{mod_rel}/__main__.py"):
-                    mod_path = project_dir / suffix
+                    mod_path = base_dir / suffix
                     if mod_path.is_file():
                         return mod_path.resolve()
                 return None
-            if tok.startswith("-"):
+            if (not is_shell and tok in PY_ARG_FLAGS) or (is_shell and tok in SH_ARG_FLAGS):
+                idx += 2
+                continue
+            if tok.startswith("-") or (is_shell and tok.startswith("+")):
                 idx += 1
                 continue
-            cand = Path(tok) if Path(tok).is_absolute() else (project_dir / tok)
+            cand = Path(tok) if Path(tok).is_absolute() else (base_dir / tok)
             return cand.resolve() if cand.is_file() else None
         return None
 
-    cand = Path(head) if Path(head).is_absolute() else (project_dir / head)
+    cand = Path(head) if Path(head).is_absolute() else (base_dir / head)
     return cand.resolve() if cand.is_file() else None
 
 
@@ -276,7 +301,7 @@ def check_figures(
     seed_tex = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
     scans = expand_tex_closure(seed_tex, root)
     fig_map = load_figure_map(map_path or (root / ".agents" / "figure-map.tsv"), root)
-    ledger_runs = load_successful_runs(ledger_path or (root / "runs" / "ledger.jsonl"))
+    ledger_runs = load_successful_runs(ledger_path or (root / "runs" / "ledger.jsonl"), root)
 
     parsed_docs: list[tuple[Path, str, list[str]]] = []
     global_gpaths: list[str] = []
@@ -329,6 +354,7 @@ def check_figures(
                     )
                     continue
 
+            detail_parts: list[str] = []
             if fig_rel in fig_map:
                 gen_raw = fig_map[fig_rel]
                 gen_path = Path(gen_raw)
@@ -344,7 +370,8 @@ def check_figures(
                             "detail": f"mapped generator '{gen_raw}' does not exist",
                         }
                     )
-                elif gen_path.stat().st_mtime > fig_mtime:
+                    continue
+                if gen_path.stat().st_mtime > fig_mtime:
                     results.append(
                         {
                             "figure": fig_rel,
@@ -354,17 +381,8 @@ def check_figures(
                             "detail": f"{fig_rel} is older than generator {gen_raw}",
                         }
                     )
-                else:
-                    results.append(
-                        {
-                            "figure": fig_rel,
-                            "tex": tex_rel,
-                            "status": "PASS",
-                            "reason": "OK",
-                            "detail": f"newer than mapped generator {gen_raw}",
-                        }
-                    )
-                continue
+                    continue
+                detail_parts.append(f"newer than mapped generator {gen_raw}")
 
             if fig_rel in ledger_runs:
                 run, _ = ledger_runs[fig_rel]
@@ -380,13 +398,16 @@ def check_figures(
                         }
                     )
                     continue
+                detail_parts.append(f"matches ledger commit {run.get('git_commit') or 'no-git'}")
+
+            if detail_parts:
                 results.append(
                     {
                         "figure": fig_rel,
                         "tex": tex_rel,
                         "status": "PASS",
                         "reason": "OK",
-                        "detail": f"matches ledger commit {run.get('git_commit') or 'no-git'}",
+                        "detail": "; ".join(detail_parts),
                     }
                 )
                 continue

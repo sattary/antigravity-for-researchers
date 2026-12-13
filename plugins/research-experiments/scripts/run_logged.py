@@ -30,14 +30,15 @@ def sha256_file(path: Path) -> str:
 
 
 def normalize_path(raw: str | Path, cwd: Path) -> str:
-    """Return lexical POSIX path relative to ``cwd`` (preserving symlink names)."""
+    """Return lexical POSIX path relative to ``cwd`` (trying both lexical and resolved cwd)."""
     p = Path(raw)
     joined = Path(os.path.abspath(cwd / p)) if not p.is_absolute() else Path(os.path.abspath(p))
-    cwd_abs = Path(os.path.abspath(cwd))
-    try:
-        return joined.relative_to(cwd_abs).as_posix()
-    except ValueError:
-        return joined.as_posix()
+    for base in (Path(os.path.abspath(cwd)), cwd.resolve()):
+        try:
+            return joined.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return joined.as_posix()
 
 
 def capture_git_state(cwd: Path) -> dict[str, Any]:
@@ -110,6 +111,7 @@ def capture_git_state(cwd: Path) -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError):
         return empty
 
+    # shortcut: git_diff_sha256 hashes tracked diffs and status filenames, not untracked file contents; stage files before running if content hashing is required.
     dirty = bool(status.stdout.strip())
     diff_hash = hashlib.sha256(status.stdout + b"\n---\n" + diff_bytes).hexdigest()
     return {
@@ -158,6 +160,9 @@ def cmd_run(
         exit_code = 127
     except PermissionError:
         print(f"ERROR: permission denied: {command[0]}", file=sys.stderr)
+        exit_code = 126
+    except OSError as exc:
+        print(f"ERROR: failed to execute {command[0]}: {exc}", file=sys.stderr)
         exit_code = 126
     duration = round(time.monotonic() - t0, 4)
 
@@ -244,6 +249,18 @@ def find_provenance(target: Path, cwd: Path, ledger_path: Path) -> dict[str, Any
             "run": None,
         }
 
+    is_dir_entry = bool(matched_output.get("is_dir"))
+    if is_dir_entry:
+        dir_exists = resolved.is_dir()
+        return {
+            "status": "DIR_EXISTS" if dir_exists else "FILE_MISSING",
+            "path": norm,
+            "exists": dir_exists,
+            "current_sha256": None,
+            "recorded_sha256": None,
+            "run": matched_entry,
+        }
+
     recorded_sha = matched_output.get("sha256")
     if not exists:
         status = "FILE_MISSING"
@@ -276,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", nargs=argparse.REMAINDER, help="Command to execute after '--'")
     ns = parser.parse_args(argv)
 
-    cwd = Path(ns.cwd).resolve()
+    cwd = Path(os.path.abspath(ns.cwd))
     ledger_path = Path(ns.ledger) if ns.ledger else (cwd / "runs" / "ledger.jsonl")
     if not ledger_path.is_absolute():
         ledger_path = cwd / ledger_path

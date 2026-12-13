@@ -337,6 +337,21 @@ class PipelineGuardAndCoverageTests(unittest.TestCase):
             self.assertNotIn("Pipeline/README.md", proc.stdout)
             self.assertIn("all mapped main codes have a pipeline", proc.stdout)
 
+            # Standalone invocation in a non-git subdir inside a parent git repo must stay local.
+            parent_repo = ws / "parent_git"
+            subprocess.run(["git", "init", "-b", "main", str(parent_repo)], check=True, capture_output=True)
+            (parent_repo / ".agents").mkdir()
+            (parent_repo / ".agents" / "pipeline-map.tsv").write_text("bad.py\tPipeline/missing.md\n", encoding="utf-8")
+            child_ws = parent_repo / "child_nongit"
+            (child_ws / ".agents").mkdir(parents=True)
+            (child_ws / "Pipeline").mkdir()
+            (child_ws / "numerics").mkdir()
+            (child_ws / "numerics" / "ok.py").write_text("x = 1\n", encoding="utf-8")
+            (child_ws / "Pipeline" / "ok.md").write_text("# ok\n", encoding="utf-8")
+            (child_ws / ".agents" / "pipeline-map.tsv").write_text("numerics/ok.py\tPipeline/ok.md\n", encoding="utf-8")
+            p_child = subprocess.run(["bash", str(cov)], cwd=str(child_ws), capture_output=True, text=True, check=False)
+            self.assertEqual(p_child.returncode, 0, p_child.stdout + p_child.stderr)
+
 
 class ContextCheckpointTests(unittest.TestCase):
     """Verify debounced PreInvocation checkpoint reminders."""
@@ -987,7 +1002,7 @@ class WorkflowScriptsTests(unittest.TestCase):
             async def bogus_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
                 return {
                     "angle": role,
-                    "verdict": "BOGUS" if role == "Check-Body Falsifier" else "SUPPORTED",
+                    "verdict": "" if role == "Check-Body Falsifier" else "SUPPORTED",
                     "weakest_supported_claim": "line1\nline2 | pipe",
                     "findings": [],
                     "vacuous_checks": [],
@@ -999,19 +1014,41 @@ class WorkflowScriptsTests(unittest.TestCase):
                 "args": {
                     "claim": "Claim | a\nb",
                     "artifacts": ["numerics/check.py"],
-                    "report_path": "audits/inline-claim.md",
+                    "report_path": "~/claim-tilde.md",
                 },
                 "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
                 "phase": lambda name: logs.append(f"PHASE:{name}"),
                 "agent": bogus_agent,
                 "parallel": fake_parallel,
             }
-            self._run_top_level_await(script_file, ns_inline)
+            home_dir = ws / "fake_home"
+            home_dir.mkdir()
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(home_dir)
+            try:
+                self._run_top_level_await(script_file, ns_inline)
+            finally:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
             res_inline = ns_inline["result"]
             self.assertEqual(res_inline["overall_verdict"], "UNVERIFIABLE")
             self.assertIsNone(res_inline["gate_audit_exit"])
-            inline_md = (ws / "audits" / "inline-claim.md").read_text(encoding="utf-8")
+            inline_md = (home_dir / "claim-tilde.md").read_text(encoding="utf-8")
             self.assertIn(r"line1 line2 \| pipe", inline_md)
+            self.assertIn("`UNVERIFIABLE`", inline_md)
+            self.assertNotIn("``", inline_md)
+
+            # Overwrite guard on artifacts (direct and via symlink).
+            sym_art = ws / "sym_check.py"
+            sym_art.symlink_to("numerics/check.py")
+            orig_code = code_path.read_text(encoding="utf-8")
+            for bad_rep in ("numerics/check.py", "sym_check.py"):
+                ns_ow = dict(ns, args={"claim": "x", "artifacts": ["numerics/check.py"], "report_path": bad_rep})
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_ow)
+                self.assertEqual(code_path.read_text(encoding="utf-8"), orig_code)
 
     def test_audit_doc_workflow(self) -> None:
         script_file = RESEARCH_CORE / "workflows" / "audit_doc.py"
@@ -1353,6 +1390,65 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertTrue(dir_sym_row["outputs"][0]["is_dir"])
             self.assertEqual(dir_sym_row["outputs"][1]["path"], "sym_res.txt")
 
+            # --find on tracked directory returns DIR_EXISTS (not FILE_MISSING).
+            p_find_dir = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--find", "outdir", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_find_dir.returncode, 0, p_find_dir.stderr)
+            dir_res = json.loads(p_find_dir.stdout)
+            self.assertEqual(dir_res["status"], "DIR_EXISTS")
+            self.assertTrue(dir_res["exists"])
+
+            # Exec format error (ENOEXEC) exits 126 cleanly and writes ledger row.
+            bad_exec = ws / "bad_exec.sh"
+            bad_exec.write_bytes(b"\x7fELFnot_valid")
+            bad_exec.chmod(0o755)
+            p_enoexec = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--tag", "badexec", "--", "./bad_exec.sh"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_enoexec.returncode, 126)
+            enoexec_row = json.loads(
+                subprocess.check_output(
+                    ["python3", str(run_logged), "--cwd", str(ws), "--tail", "1", "--json"], text=True
+                )
+            )[0]
+            self.assertEqual(enoexec_row["tag"], "badexec")
+            self.assertEqual(enoexec_row["exit_code"], 126)
+
+            # Symlinked --cwd paired with absolute --out under symlink normalizes cleanly.
+            link_ws = Path(tmp) / "link_ws"
+            link_ws.symlink_to(ws)
+            subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--cwd",
+                    str(link_ws),
+                    "--tag",
+                    "symcwd",
+                    "--out",
+                    str(link_ws / "out" / "res.txt"),
+                    "--",
+                    "python3",
+                    "-c",
+                    "pass",
+                ],
+                check=True,
+                capture_output=True,
+            )
+            symcwd_row = json.loads(
+                subprocess.check_output(
+                    ["python3", str(run_logged), "--cwd", str(ws), "--tail", "1", "--json"], text=True
+                )
+            )[0]
+            self.assertEqual(symcwd_row["outputs"][0]["path"], "out/res.txt")
+
             # Zero-commit git repo produces distinct git_diff_sha256 for distinct staged edits.
             zero_ws = Path(tmp) / "zero_git"
             subprocess.run(["git", "init", "-b", "main", str(zero_ws)], check=True, capture_output=True)
@@ -1563,6 +1659,81 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(cmd_by_fig["figures/fig_m.pdf"]["reason"], "STALE")
             self.assertEqual(cmd_by_fig["figures/plot_a.pdf"]["reason"], "STALE")
             self.assertEqual(cmd_by_fig["figures/unmapped.png"]["reason"], "OK")
+
+            # Starred \includegraphics*, symlinked ledger output tampering, map+ledger script staleness,
+            # Python -W ignore, bash -e -o pipefail, and env -C sub.
+            sym_fig = ws / "figures" / "sym_plot.pdf"
+            sym_target = ws / "figures" / "real_plot.pdf"
+            sym_target.write_bytes(b"%PDF-real\n")
+            sym_fig.symlink_to("real_plot.pdf")
+            subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--out", "figures/sym_plot.pdf", "--", "python3", "-c", "pass"],
+                check=True,
+                capture_output=True,
+            )
+            sym_target.write_bytes(b"%PDF-tampered\n")
+
+            (ws / "sub").mkdir()
+            sub_gen = ws / "sub" / "gen_sub.py"
+            sub_gen.write_text("# sub gen\n", encoding="utf-8")
+            fig_sub = ws / "figures" / "fig_sub.pdf"
+            fig_sub.write_bytes(b"%PDF-sub\n")
+            fig_sh = ws / "figures" / "fig_sh.pdf"
+            fig_sh.write_bytes(b"%PDF-sh\n")
+            gen_sh = ws / "numerics" / "run.sh"
+            gen_sh.write_text("#!/bin/sh\n", encoding="utf-8")
+            map_old_gen = ws / "numerics" / "map_old.py"
+            map_old_gen.write_text("# old mapped\n", encoding="utf-8")
+            led_new_gen = ws / "numerics" / "led_new.py"
+            led_new_gen.write_text("# new ledger\n", encoding="utf-8")
+            fig_both = ws / "figures" / "fig_both.pdf"
+            fig_both.write_bytes(b"%PDF-both\n")
+
+            t_ref = fig_sub.stat().st_mtime
+            os.utime(fig_sub, (t_ref, t_ref))
+            os.utime(fig_sh, (t_ref, t_ref))
+            os.utime(fig_both, (t_ref, t_ref))
+            os.utime(map_old_gen, (t_ref - 20, t_ref - 20))
+            os.utime(sub_gen, (t_ref + 20, t_ref + 20))
+            os.utime(gen_sh, (t_ref + 20, t_ref + 20))
+            os.utime(led_new_gen, (t_ref + 20, t_ref + 20))
+            os.utime(gen_a, (t_ref + 20, t_ref + 20))
+
+            (ws / ".agents" / "figure-map.tsv").write_text(
+                "figures/fig_both.pdf\tnumerics/map_old.py\n", encoding="utf-8"
+            )
+            import hashlib
+            both_sha = hashlib.sha256(fig_both.read_bytes()).hexdigest()
+            extra_ledger = [
+                json.dumps({"exit_code": 0, "command": ["python3", "-c", "pass"], "outputs": [{"path": "figures/sym_plot.pdf", "sha256": hashlib.sha256(b"%PDF-real\n").hexdigest()}]}),
+                json.dumps({"exit_code": 0, "command": ["env", "-C", "sub", "python3", "gen_sub.py"], "outputs": [{"path": "figures/fig_sub.pdf", "sha256": None}]}),
+                json.dumps({"exit_code": 0, "command": ["bash", "-e", "-o", "pipefail", "numerics/run.sh"], "outputs": [{"path": "figures/fig_sh.pdf", "sha256": None}]}),
+                json.dumps({"exit_code": 0, "command": ["python3", "-W", "ignore", "numerics/led_new.py"], "outputs": [{"path": "figures/fig_both.pdf", "sha256": both_sha}]}),
+            ]
+            (ws / "runs" / "ledger.jsonl").write_text("\n".join(extra_ledger) + "\n", encoding="utf-8")
+            tex.write_text(
+                "\n".join(
+                    [
+                        r"\includegraphics*[width=0.5\textwidth] {figures/sym_plot.pdf}",
+                        r"\includegraphics*{figures/fig_sub.pdf}",
+                        r"\includegraphics{figures/fig_sh.pdf}",
+                        r"\includegraphics{figures/fig_both.pdf}",
+                        r"\includegraphics*{figures/missing_star.pdf}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            p_adv = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"], capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_adv.returncode, 1)
+            adv_by_fig = {item["figure"]: item for item in json.loads(p_adv.stdout)["figures"]}
+            self.assertEqual(adv_by_fig["figures/real_plot.pdf"]["reason"], "HASH_MISMATCH")
+            self.assertEqual(adv_by_fig["figures/fig_sub.pdf"]["reason"], "STALE")
+            self.assertEqual(adv_by_fig["figures/fig_sh.pdf"]["reason"], "STALE")
+            self.assertEqual(adv_by_fig["figures/fig_both.pdf"]["reason"], "STALE")
+            self.assertEqual(adv_by_fig["figures/missing_star.pdf"]["reason"], "MISSING_FILE")
 
 
 if __name__ == "__main__":

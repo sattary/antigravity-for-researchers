@@ -7,7 +7,11 @@
 #     bash /path/to/plugins/research-core/hooks/pipeline-coverage.sh
 
 set -uo pipefail
-cd "${PIPELINE_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || echo .)}"
+if [ -n "${PIPELINE_ROOT:-}" ]; then
+  cd "$PIPELINE_ROOT"
+elif [ ! -f ".agents/pipeline-map.tsv" ] && [ ! -d "Pipeline" ]; then
+  cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
+fi
 
 MAP_FILE=".agents/pipeline-map.tsv"
 MAP=""

@@ -138,6 +138,26 @@ report_path_raw = str(params.get("report_path") or "").strip()
 ws = _resolve_workspace()
 plugin_root = _resolve_plugin_root(ws, params)
 
+conv_expanded = os.path.expanduser(conventions)
+conv_path = Path(conv_expanded) if Path(conv_expanded).is_absolute() else (ws / conv_expanded)
+out_path: Path | None = None
+if report_path_raw:
+    out_path = Path(os.path.expanduser(report_path_raw))
+    if not out_path.is_absolute():
+        out_path = ws / out_path
+    protected_targets = {
+        (
+            Path(os.path.expanduser(a))
+            if Path(os.path.expanduser(a)).is_absolute()
+            else (ws / os.path.expanduser(a))
+        ).resolve()
+        for a in artifacts
+    }
+    if conv_path.is_file():
+        protected_targets.add(conv_path.resolve())
+    if out_path.resolve() in protected_targets:
+        raise ValueError(f"report_path must not overwrite input artifact: {out_path}")
+
 phase("Pre-filter")
 gate_rc: int | None = None
 gate_output = "gate_audit.sh not run (no script or plugin root)."
@@ -158,7 +178,6 @@ if script_path and gate_audit and gate_audit.is_file():
 else:
     log("Skipping gate_audit.sh pre-filter (script or plugin root unavailable)")
 
-conv_path = Path(conventions) if Path(conventions).is_absolute() else (ws / conventions)
 conv_line = f"- Conventions: {conventions}\n" if conv_path.is_file() else ""
 artifacts_block = "\n".join(f"- {a}" for a in artifacts)
 
@@ -191,10 +210,12 @@ angle_results = await parallel(
 )
 
 phase("Aggregate")
-verdicts_raw = [str(r.get("verdict") or "UNVERIFIABLE") for r in angle_results]
-verdicts = [v if v in VERDICT_RANK else "UNVERIFIABLE" for v in verdicts_raw]
+verdicts = []
+for r in angle_results:
+    raw_v = str(r.get("verdict") or "").strip()
+    verdicts.append(raw_v if raw_v in VERDICT_RANK else "UNVERIFIABLE")
 overall_verdict = max(verdicts, key=lambda v: VERDICT_RANK[v])
-disagreement = len(set(verdicts_raw)) > 1
+disagreement = len(set(verdicts)) > 1
 
 lines = [
     "# Claim Audit Report",
@@ -208,14 +229,14 @@ lines = [
     "| Angle | Verdict | Weakest supported statement |",
     "|---|---|---|",
 ]
-for item in angle_results:
+for item, norm_v in zip(angle_results, verdicts):
     lines.append(
-        f"| {_md_cell(item.get('angle', ''))} | `{_md_cell(item.get('verdict', ''))}` | "
+        f"| {_md_cell(item.get('angle', ''))} | `{norm_v}` | "
         f"{_md_cell(item.get('weakest_supported_claim', ''))} |"
     )
 
-for item in angle_results:
-    lines.extend(["", f"## {item.get('angle', 'Angle')} (`{item.get('verdict', '')}`)"])
+for item, norm_v in zip(angle_results, verdicts):
+    lines.extend(["", f"## {item.get('angle', 'Angle')} (`{norm_v}`)"])
     for label, key in (
         ("Findings", "findings"),
         ("Vacuous checks", "vacuous_checks"),
@@ -230,10 +251,7 @@ for item in angle_results:
 
 report_md = "\n".join(lines) + "\n"
 written_report: str | None = None
-if report_path_raw:
-    out_path = Path(report_path_raw)
-    if not out_path.is_absolute():
-        out_path = ws / out_path
+if out_path is not None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(report_md, encoding="utf-8")
     written_report = str(out_path)
