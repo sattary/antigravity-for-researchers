@@ -210,17 +210,24 @@ else
 
     if [ -n "$PLUGIN_ROOT" ]; then
         PLUGIN_ROOT_JSON=$(json_esc "$PLUGIN_ROOT")
+        if [ "$NUMERICS" -eq 1 ]; then
+            INCLUDE_ONLY='"research-core", "research-experiments"'
+            PACK_LABEL="research-core, research-experiments"
+        else
+            INCLUDE_ONLY='"research-core"'
+            PACK_LABEL="research-core"
+        fi
         cat > .agents/plugins.json <<EOF
 {
   "entries": [
     {
       "path": "$PLUGIN_ROOT_JSON",
-      "include_only": ["research-core"]
+      "include_only": [$INCLUDE_ONLY]
     }
   ]
 }
 EOF
-        say "  ok   .agents/plugins.json -> $PLUGIN_ROOT (research-core)"
+        say "  ok   .agents/plugins.json -> $PLUGIN_ROOT ($PACK_LABEL)"
     else
         core starter/.agents/plugins.json .agents/plugins.json
         say "  note: update the path in .agents/plugins.json to your local clone of"

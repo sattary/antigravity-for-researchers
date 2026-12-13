@@ -16,6 +16,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_CORE = REPO_ROOT / "plugins" / "research-core"
+RESEARCH_EXPERIMENTS = REPO_ROOT / "plugins" / "research-experiments"
 
 
 def run_hook(
@@ -51,6 +52,8 @@ class PluginSchemaTests(unittest.TestCase):
 
         manifest = json.loads((RESEARCH_CORE / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest.get("name"), "research-core")
+        exp_manifest = json.loads((RESEARCH_EXPERIMENTS / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(exp_manifest.get("name"), "research-experiments")
 
         hooks_cfg = json.loads((RESEARCH_CORE / "hooks.json").read_text(encoding="utf-8"))
         self.assertIsInstance(hooks_cfg, dict)
@@ -83,9 +86,11 @@ class PluginSchemaTests(unittest.TestCase):
                 self.assertTrue((plugin_dir / rel).is_file(), f"Missing hook script: {rel}")
 
     def test_all_skills_have_valid_frontmatter(self) -> None:
-        skill_files = sorted((RESEARCH_CORE / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(skill_files), 15)
-        for skill_md in skill_files:
+        core_skills = sorted((RESEARCH_CORE / "skills").glob("*/SKILL.md"))
+        exp_skills = sorted((RESEARCH_EXPERIMENTS / "skills").glob("*/SKILL.md"))
+        self.assertEqual(len(core_skills), 15)
+        self.assertEqual(len(exp_skills), 3)
+        for skill_md in core_skills + exp_skills:
             lines = skill_md.read_text(encoding="utf-8").splitlines()
             self.assertGreaterEqual(len(lines), 4, str(skill_md))
             self.assertEqual(lines[0].strip(), "---", f"Missing frontmatter start: {skill_md}")
@@ -557,7 +562,7 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertIn(r"\textbackslash{}alpha", (proj / "bigPicture.tex").read_text(encoding="utf-8"))
             self.assertIn("Dr. O'Connor & M. D'Souza", (proj / "BUGS.md").read_text(encoding="utf-8"))
             plugins_cfg = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
-            self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core"])
+            self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core", "research-experiments"])
 
             # strategy-map.md must satisfy doc_lint.sh [10] out of the box.
             p_smap = subprocess.run(
@@ -754,6 +759,8 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
             self.assertNotIn("NOT FOUND", p_doc.stdout)
+            plugins_min = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+            self.assertEqual(plugins_min["entries"][0]["include_only"], ["research-core"])
 
     def test_git_push_both_idempotent_and_multi_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1068,6 +1075,198 @@ class DoctorTests(unittest.TestCase):
             statuses = {c["name"]: c["status"] for c in report_bad["checks"]}
             for fail_name in ("plugins.json", "AGENTS.md", "doc-lint", "pipeline-coverage", "handoff-lint"):
                 self.assertEqual(statuses[fail_name], "FAIL", fail_name)
+
+
+class ResearchExperimentsTests(unittest.TestCase):
+    """Verify run_logged.py provenance tracking and check_figures.py."""
+
+    def test_run_logged_provenance_and_find(self) -> None:
+        run_logged = RESEARCH_EXPERIMENTS / "scripts" / "run_logged.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            subprocess.run(["git", "init", "-b", "research/exp", str(ws)], check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Exp"], cwd=str(ws), check=True)
+            subprocess.run(["git", "config", "user.email", "e@example.com"], cwd=str(ws), check=True)
+            (ws / "sim.py").write_text(
+                "from pathlib import Path\nPath('out/res.txt').parent.mkdir(parents=True, exist_ok=True)\nPath('out/res.txt').write_text('value=1\\n')\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "sim.py"], cwd=str(ws), check=True)
+            subprocess.run(["git", "commit", "-m", "add sim"], cwd=str(ws), check=True, capture_output=True)
+
+            p1 = subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--tag",
+                    "test1",
+                    "--seed",
+                    "42",
+                    "--out",
+                    "out/res.txt",
+                    "--cwd",
+                    str(ws),
+                    "--",
+                    "python3",
+                    "sim.py",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            ledger_rows = [json.loads(line) for line in (ws / "runs" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(len(ledger_rows), 1)
+            self.assertEqual(ledger_rows[0]["git_branch"], "research/exp")
+            self.assertTrue(ledger_rows[0]["git_commit"])
+            self.assertFalse(ledger_rows[0]["git_dirty"])
+            self.assertEqual(ledger_rows[0]["seed"], "42")
+            self.assertEqual(ledger_rows[0]["tag"], "test1")
+            self.assertTrue(ledger_rows[0]["outputs"][0]["sha256"])
+
+            p_find_ok = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--find", "out/res.txt", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_find_ok.returncode, 0, p_find_ok.stderr)
+            self.assertEqual(json.loads(p_find_ok.stdout)["status"], "MATCH")
+
+            (ws / "out" / "res.txt").write_text("value=999\n", encoding="utf-8")
+            p_find_mod = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--find", "out/res.txt", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_find_mod.returncode, 0, p_find_mod.stderr)
+            self.assertEqual(json.loads(p_find_mod.stdout)["status"], "MODIFIED_SINCE_RUN")
+
+            p_fail = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--tag", "broken", "--", "python3", "-c", "import sys; sys.exit(3)"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_fail.returncode, 3)
+
+            p_tail = subprocess.run(
+                ["python3", str(run_logged), "--cwd", str(ws), "--tail", "2", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_tail.returncode, 0, p_tail.stderr)
+            tail_rows = json.loads(p_tail.stdout)
+            self.assertEqual(len(tail_rows), 2)
+            self.assertEqual(tail_rows[1]["exit_code"], 3)
+
+    def test_check_figures_map_ledger_and_staleness(self) -> None:
+        run_logged = RESEARCH_EXPERIMENTS / "scripts" / "run_logged.py"
+        check_figs = RESEARCH_EXPERIMENTS / "scripts" / "check_figures.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "figures").mkdir()
+            (ws / "numerics").mkdir()
+            (ws / ".agents").mkdir()
+
+            gen_a = ws / "numerics" / "gen_a.py"
+            gen_a.write_text("# generator a\n", encoding="utf-8")
+            plot_a = ws / "figures" / "plot_a.pdf"
+            plot_a.write_bytes(b"%PDF-1.4 plot_a\n")
+            base_mtime = plot_a.stat().st_mtime
+            os.utime(gen_a, (base_mtime - 10, base_mtime - 10))
+            os.utime(plot_a, (base_mtime, base_mtime))
+
+            (ws / ".agents" / "figure-map.tsv").write_text(
+                "figures/plot_a.pdf\tnumerics/gen_a.py\n", encoding="utf-8"
+            )
+            (ws / "figures" / "unmapped.png").write_bytes(b"PNG")
+            (ws / "figures" / "ignored.pdf").write_bytes(b"%PDF")
+
+            subprocess.run(
+                [
+                    "python3",
+                    str(run_logged),
+                    "--cwd",
+                    str(ws),
+                    "--out",
+                    "figures/plot_b.pdf",
+                    "--",
+                    "python3",
+                    "-c",
+                    "from pathlib import Path; Path('figures/plot_b.pdf').write_bytes(b'%PDF-1.4 b\\n')",
+                ],
+                check=True,
+                capture_output=True,
+            )
+
+            tex = ws / "brief.tex"
+            tex.write_text(
+                "\n".join(
+                    [
+                        r"\graphicspath{{figures/}}",
+                        r"\includegraphics{plot_a}",
+                        r"\includegraphics[width=\linewidth]{figures/plot_b.pdf}",
+                        r"\includegraphics{figures/unmapped.png}",
+                        r"% \includegraphics{figures/ignored.pdf}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            p_ok = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            rep_ok = json.loads(p_ok.stdout)
+            by_fig = {item["figure"]: item for item in rep_ok["figures"]}
+            self.assertEqual(by_fig["figures/plot_a.pdf"]["reason"], "OK")
+            self.assertEqual(by_fig["figures/plot_b.pdf"]["reason"], "OK")
+            self.assertEqual(by_fig["figures/unmapped.png"]["reason"], "UNMAPPED")
+            self.assertEqual(by_fig["figures/unmapped.png"]["status"], "WARN")
+            self.assertNotIn("figures/ignored.pdf", by_fig)
+
+            # Touch gen_a.py newer than plot_a.pdf -> STALE FAIL.
+            os.utime(gen_a, (base_mtime + 10, base_mtime + 10))
+            p_stale = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_stale.returncode, 1)
+            stale_by_fig = {item["figure"]: item for item in json.loads(p_stale.stdout)["figures"]}
+            self.assertEqual(stale_by_fig["figures/plot_a.pdf"]["reason"], "STALE")
+
+            # Mutate ledger-tracked plot_b.pdf -> HASH_MISMATCH FAIL.
+            (ws / "figures" / "plot_b.pdf").write_bytes(b"%PDF-1.4 tampered\n")
+            p_hash = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_hash.returncode, 1)
+            hash_by_fig = {item["figure"]: item for item in json.loads(p_hash.stdout)["figures"]}
+            self.assertEqual(hash_by_fig["figures/plot_b.pdf"]["reason"], "HASH_MISMATCH")
+
+            # Missing referenced figure -> MISSING_FILE FAIL.
+            tex.write_text(tex.read_text(encoding="utf-8") + r"\includegraphics{figures/missing.pdf}" + "\n", encoding="utf-8")
+            p_miss = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_miss.returncode, 1)
+            miss_by_fig = {item["figure"]: item for item in json.loads(p_miss.stdout)["figures"]}
+            self.assertEqual(miss_by_fig["figures/missing.pdf"]["reason"], "MISSING_FILE")
 
 
 if __name__ == "__main__":

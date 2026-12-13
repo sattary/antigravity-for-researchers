@@ -6,7 +6,8 @@ A research workflow toolkit and plugin suite for Google Antigravity (`agy` CLI, 
 
 Instead of copying skills and hooks into every research repository, this port separates shared automation from per-project living records:
 
-- **`plugins/research-core/`**: Shared Antigravity plugin containing lifecycle hooks (`hooks.json`) and 15 core research skills (`skills/`). Updates in one place propagate to every project that links it.
+- **`plugins/research-core/`**: Shared Antigravity plugin containing lifecycle hooks (`hooks.json`), workflows (`workflows/`), `doctor.py`, and 15 core research skills (`skills/`). Updates in one place propagate to every project that links it.
+- **`plugins/research-experiments/`**: Opt-in companion plugin (automatically added to `include_only` by `bootstrap.sh` when numerical computation is enabled) with stdlib run provenance tracking (`run_logged.py`), LaTeX figure staleness checking (`check_figures.py`), and 3 experiment skills (`run-experiment`, `check-figures`, `experiment-gate`).
 - **`starter/`**: Lean per-project files (`AGENTS.md`, `workbook.tex`, `brief.tex`, `next-session-prompts.md`, `BUGS.md`, `.agents/protected-paths.txt`, `.agents/plugins.json`, `Pipeline/README.md`, `audits/README.md`, `scripts/disk-sweep.sh`), plus optional large-project templates (`bigPicture.tex`, `strategy-map.md`, `CHANGELOG.md`), `handoff/`, and `scripts/git-push-both.sh`.
 
 ## Quick start
@@ -61,6 +62,8 @@ From your project root, run the plugin helpers using the clone path recorded in 
 
 ```bash
 python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py
+python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/run_logged.py --tail 10
+python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/check_figures.py .
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/doc-audit/doc_lint.sh <file>
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/claim-audit/gate_audit.sh <script>
 bash /path/to/antigravity-for-researchers/plugins/research-core/hooks/pipeline-coverage.sh
