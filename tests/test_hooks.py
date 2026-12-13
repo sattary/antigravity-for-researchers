@@ -1868,6 +1868,16 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(sub_by_fig["figures/missing_multi.pdf"]["reason"], "MISSING_FILE")
             self.assertEqual(sub_by_fig["sub/figs/f.pdf"]["reason"], "HASH_MISMATCH")
 
+            # Explicit missing --tex reports MISSING_TEX_FILE and exits 1.
+            p_mtex = subprocess.run(
+                ["python3", str(check_figs), str(ws), "--tex", "does_not_exist.tex", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_mtex.returncode, 1)
+            self.assertEqual(json.loads(p_mtex.stdout)["figures"][0]["reason"], "MISSING_TEX_FILE")
+
 
 class ResearchLitTests(unittest.TestCase):
     """Verify check_bib.py BibTeX/LaTeX hygiene and audit_citations.py workflow."""
@@ -2006,6 +2016,69 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(p_mdir.returncode, 1)
             self.assertEqual(json.loads(p_mdir.stdout)["findings"][0]["reason"], "MISSING_PROJECT_DIR")
 
+            # Explicit missing --tex reports MISSING_TEX_FILE (exit 1).
+            p_tex_miss = subprocess.run(
+                ["python3", str(check_bib_py), str(ws), "--tex", "does_not_exist.tex", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_tex_miss.returncode, 1)
+            self.assertEqual(json.loads(p_tex_miss.stdout)["findings"][0]["reason"], "MISSING_TEX_FILE")
+
+            # Paren entries w/ ) or " inside braces, % comments, # concat, biblatex plural/cap macros, and first line tracking.
+            (ws / "refs.bib").write_text(
+                "\n".join(
+                    [
+                        r"% @article{fake_pct_comment, author={X}, title={Y}, year={2020}}",
+                        r"@article(paren_unbal, author={B}, title={1) Unbalanced}, year=2024)",
+                        r'@article(paren_quote, author={C}, title={5" display}, year=2024)',
+                        r"@article{concat_doi,",
+                        r"  author={D},",
+                        r"  % old_title = {Old},",
+                        r"  title={Concat Test},",
+                        r"  year={2024},",
+                        r"  doi = {10.1234/} # {abc}",
+                        r"}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ws / "main.tex").write_text(
+                "\n".join(
+                    [
+                        r"\parencites[see]{paren_unbal}[cf.]{paren_quote}",
+                        r"\textcites{concat_doi}{m_t}",
+                        r"\autocites{m_a1}{m_a2}",
+                        r"\Cite{m_cap}",
+                        r"\citetitle{m_title}",
+                        r"\citefield{m_field}{title}",
+                        r"\cite{m_a1}",
+                        r"\bibliography{refs}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            p_edge = subprocess.run(
+                ["python3", str(check_bib_py), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_edge.returncode, 1)
+            edge_rep = json.loads(p_edge.stdout)
+            edge_findings = {(f["reason"], f["key"]): f for f in edge_rep["findings"]}
+            self.assertNotIn(("UNUSED_KEY", "fake_pct_comment"), edge_findings)
+            self.assertNotIn(("MALFORMED_DOI", "concat_doi"), edge_findings)
+            self.assertNotIn(("INCOMPLETE_ENTRY", "concat_doi"), edge_findings)
+            self.assertNotIn(("INCOMPLETE_ENTRY", "paren_unbal"), edge_findings)
+            self.assertNotIn(("MISSING_KEY", "paren_quote"), edge_findings)
+            for mk in ("m_t", "m_a1", "m_a2", "m_cap", "m_title", "m_field"):
+                self.assertIn(("MISSING_KEY", mk), edge_findings, mk)
+            self.assertEqual(edge_findings[("MISSING_KEY", "m_a1")]["location"], "main.tex:3")
+
     def test_audit_citations_workflow(self) -> None:
         script_file = RESEARCH_LIT / "workflows" / "audit_citations.py"
         with tempfile.TemporaryDirectory() as tmp:
@@ -2116,6 +2189,44 @@ class ResearchLitTests(unittest.TestCase):
             }
             with self.assertRaises(ValueError):
                 self._run_top_level_await(script_file, ns_inline_disabled)
+
+            # Bare string tex_files raises ValueError.
+            ns_str_tex = dict(ns, args={"project_dir": ".", "tex_files": "main.tex"})
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_str_tex)
+
+            # Inline mode with subproj/.agents/plugins.json resolves subproj plugin root; key backticks/newlines sanitized.
+            subproj = ws / "subproj"
+            (subproj / ".agents").mkdir(parents=True)
+            (subproj / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins"), "include_only": ["research-lit"]}]}),
+                encoding="utf-8",
+            )
+            (subproj / "paper.tex").write_text(r"\cite{k`1|bad}" + "\n" + r"\bibliography{r}" + "\n", encoding="utf-8")
+            (subproj / "r.bib").write_text(r"@article{k`1|bad, author={A}, title={T}, year={2024}}" + "\n", encoding="utf-8")
+
+            async def key_inject_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
+                return {
+                    "key": "k`1|x\r\n# INJECTED",
+                    "metadata_status": "VERIFIED",
+                    "claim_support": "SUPPORTED",
+                    "verified_source": "OpenAlex",
+                    "discrepancies": ["mismatch"],
+                    "notes": "ok",
+                }
+
+            ns_sub = {
+                "WORKSPACES": (str(ws),),
+                "args": {"project_dir": "subproj", "report_path": "audits/sub.md"},
+                "log": lambda *a: None,
+                "phase": lambda name: None,
+                "agent": key_inject_agent,
+                "parallel": fake_parallel,
+            }
+            self._run_top_level_await(script_file, ns_sub)
+            sub_md = (subproj / "audits" / "sub.md").read_text(encoding="utf-8")
+            self.assertNotIn("\n# INJECTED", sub_md)
+            self.assertIn(r"\`", sub_md)
 
 
 if __name__ == "__main__":

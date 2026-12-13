@@ -12,9 +12,9 @@ from typing import Any, Optional
 
 INCLUDE_MACRO_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}|\\input\s+([^\s%{}]+)")
 CITE_CMD_RE = re.compile(
-    r"\\(nocite|cite(?:t|p|alt|alp|author|year|yearpar|num|s)?|"
-    r"parencite|textcite|autocite|footcite|fullcite|smartcite|supercite)"
-    r"(?:\s*\*)?(?![A-Za-z])"
+    r"\\(nocite|[Cc]ite(?:t|p|alt|alp|author|year|yearpar|num|s|title|field)?|"
+    r"[Pp]arencites?|[Tt]extcites?|[Aa]utocites?|[Ff]ootcites?|[Ff]ullcites?|"
+    r"[Ss]martcites?|[Ss]upercites?)(?:\s*\*)?(?![A-Za-z])"
 )
 BIB_MACRO_RE = re.compile(r"\\(bibliography|addbibresource)(?:\[[^\]]*\])?\s*\{([^}]+)\}")
 DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
@@ -164,7 +164,7 @@ def _extract_from_tex(
             continue
         groups.append(first)
         end_pos = first[1]
-        if cmd == "cites":
+        if cmd.lower().endswith("cites"):
             while end_pos < n:
                 nxt = _consume_opt_and_key(end_pos)
                 if nxt is None:
@@ -209,8 +209,37 @@ def _extract_from_tex(
 
 
 def _consume_bib_body(text: str, pos: int, open_ch: str) -> Optional[tuple[str, int]]:
-    close_ch = "}" if open_ch == "{" else ")"
     n = len(text)
+    if open_ch == "(":
+        paren_depth = 1
+        brace_depth = 0
+        in_quotes = False
+        i = pos + 1
+        while i < n and paren_depth > 0:
+            ch = text[i]
+            if ch == "\\":
+                i += 2
+                continue
+            if brace_depth > 0:
+                if ch == "{":
+                    brace_depth += 1
+                elif ch == "}":
+                    brace_depth -= 1
+            else:
+                if ch == "{":
+                    brace_depth = 1
+                elif ch == '"':
+                    in_quotes = not in_quotes
+                elif not in_quotes:
+                    if ch == "(":
+                        paren_depth += 1
+                    elif ch == ")":
+                        paren_depth -= 1
+            i += 1
+        if paren_depth != 0:
+            return None
+        return text[pos + 1 : i - 1], i
+
     depth = 1
     in_quotes = False
     i = pos + 1
@@ -222,9 +251,9 @@ def _consume_bib_body(text: str, pos: int, open_ch: str) -> Optional[tuple[str, 
         if ch == '"' and depth == 1:
             in_quotes = not in_quotes
         elif not in_quotes:
-            if ch == open_ch:
+            if ch == "{":
                 depth += 1
-            elif ch == close_ch:
+            elif ch == "}":
                 depth -= 1
         i += 1
     if depth != 0:
@@ -245,6 +274,10 @@ def _parse_bib_fields(body: str) -> tuple[str, dict[str, str]]:
     while i < n:
         while i < n and rest[i] in " \t\r\n,":
             i += 1
+        if i < n and rest[i] == "%":
+            while i < n and rest[i] != "\n":
+                i += 1
+            continue
         if i >= n:
             break
         m_name = re.match(r"[A-Za-z0-9_:-]+", rest[i:])
@@ -304,7 +337,7 @@ def _parse_bib_fields(body: str) -> tuple[str, dict[str, str]]:
                 continue
             break
 
-        val = re.sub(r"\s+", " ", " ".join(parts)).strip()
+        val = re.sub(r"\s+", " ", "".join(parts)).strip()
         fields[fname] = val
     return key, fields
 
@@ -322,6 +355,11 @@ def parse_bib_file(bib_path: Path, root: Path) -> list[dict[str, Any]]:
         match = BIB_ENTRY_START_RE.search(raw, pos)
         if not match:
             break
+        line_start = raw.rfind("\n", 0, match.start()) + 1
+        if re.search(r"(?<!\\)(?:\\\\)*%", raw[line_start : match.start()]):
+            eol = raw.find("\n", match.start())
+            pos = n if eol == -1 else eol + 1
+            continue
         etype = match.group(1).lower()
         open_ch = match.group(2)
         delim_pos = match.end() - 1
@@ -374,6 +412,20 @@ def check_bib(
             "cited_contexts": [],
         }
 
+    findings: list[dict[str, Any]] = []
+    for raw_t in tex_files or []:
+        t_cand = raw_t if raw_t.is_absolute() else (root / raw_t)
+        if not t_cand.is_file():
+            findings.append(
+                {
+                    "status": "FAIL",
+                    "reason": "MISSING_TEX_FILE",
+                    "key": "",
+                    "location": str(raw_t),
+                    "detail": f"explicitly requested TeX file not found: {raw_t}",
+                }
+            )
+
     seed_tex = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
     scans = expand_tex_closure(seed_tex, root)
 
@@ -410,7 +462,6 @@ def check_bib(
     if not target_bibs:
         target_bibs = [(p, normalize_rel(p, root)) for p in sorted(root.glob("*.bib"))]
 
-    findings: list[dict[str, Any]] = []
     existing_bibs: list[Path] = []
     seen_existing: set[Path] = set()
     for cand, label in target_bibs:
@@ -460,7 +511,9 @@ def check_bib(
             cited_keys_ordered.append(k)
 
     all_used_keys = seen_cited | nocite_keys
-    first_ctx = {ctx["key"]: ctx for ctx in all_contexts}
+    first_ctx: dict[str, dict[str, Any]] = {}
+    for ctx in all_contexts:
+        first_ctx.setdefault(ctx["key"], ctx)
 
     for k in cited_keys_ordered:
         if k not in by_key:

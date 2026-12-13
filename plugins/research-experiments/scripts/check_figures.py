@@ -330,6 +330,20 @@ def check_figures(
                 }
             ],
         }
+    results: list[dict[str, Any]] = []
+    for raw_t in tex_files or []:
+        t_cand = raw_t if raw_t.is_absolute() else (root / raw_t)
+        if not t_cand.is_file():
+            results.append(
+                {
+                    "figure": str(raw_t),
+                    "tex": str(raw_t),
+                    "status": "FAIL",
+                    "reason": "MISSING_TEX_FILE",
+                    "detail": f"explicitly requested TeX file not found: {raw_t}",
+                }
+            )
+
     seed_tex = sorted(tex_files) if tex_files else sorted(root.glob("*.tex"))
     scans = expand_tex_closure(seed_tex, root)
     fig_map = load_figure_map(map_path or (root / ".agents" / "figure-map.tsv"), root)
@@ -345,7 +359,6 @@ def check_figures(
         parsed_docs.append((tex_abs, normalize_rel(tex_abs, root), targets))
 
     seen: set[str] = set()
-    results: list[dict[str, Any]] = []
 
     for tex_abs, tex_rel, targets in parsed_docs:
         for raw_target in targets:

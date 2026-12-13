@@ -47,6 +47,7 @@ def _md_cell(value: Any) -> str:
         .replace("\r\n", " ")
         .replace("\r", " ")
         .replace("\n", " ")
+        .replace("`", "\\`")
         .replace("|", "\\|")
     )
 
@@ -58,7 +59,7 @@ def _resolve_workspace() -> Path:
     return Path.cwd()
 
 
-def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
+def _resolve_plugin_root(ws: Path, proj_dir: Path, params: dict[str, Any]) -> Path | None:
     explicit = params.get("plugin_root")
     if isinstance(explicit, str) and explicit.strip():
         p = Path(os.path.expanduser(explicit))
@@ -68,8 +69,13 @@ def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
         candidate = Path(file_var).resolve().parent.parent
         if (candidate / "plugin.json").is_file():
             return candidate
-    plugins_cfg = ws / ".agents" / "plugins.json"
-    if plugins_cfg.is_file():
+    roots_to_check: list[Path] = [proj_dir]
+    if ws.resolve() != proj_dir.resolve():
+        roots_to_check.append(ws)
+    for base_root in roots_to_check:
+        plugins_cfg = base_root / ".agents" / "plugins.json"
+        if not plugins_cfg.is_file():
+            continue
         try:
             data = json.loads(plugins_cfg.read_text(encoding="utf-8"))
             for entry in data.get("entries", []):
@@ -85,7 +91,7 @@ def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
                     continue
                 base = Path(os.path.expanduser(raw_path))
                 if not base.is_absolute():
-                    base = ws / base
+                    base = base_root / base
                 for cand in (base / "research-lit", base):
                     if (cand / "plugin.json").is_file():
                         return cand
@@ -123,17 +129,24 @@ if report_path_raw:
     if not out_path.is_absolute():
         out_path = proj_dir / out_path
 
-plugin_root = _resolve_plugin_root(ws, params)
+raw_tex_files = params.get("tex_files")
+if raw_tex_files is not None and not isinstance(raw_tex_files, list):
+    raise ValueError("audit_citations requires 'tex_files' to be a list")
+raw_bib_files = params.get("bib_files")
+if raw_bib_files is not None and not isinstance(raw_bib_files, list):
+    raise ValueError("audit_citations requires 'bib_files' to be a list")
+
+plugin_root = _resolve_plugin_root(ws, proj_dir, params)
 check_bib_script = (plugin_root / "scripts" / "check_bib.py") if plugin_root else None
 if not check_bib_script or not check_bib_script.is_file():
     raise ValueError("Cannot locate plugins/research-lit/scripts/check_bib.py")
 
 phase("BibTeX pre-filter")
 cmd: list[str] = ["python3", str(check_bib_script), str(proj_dir), "--json"]
-for raw_t in params.get("tex_files") or []:
+for raw_t in raw_tex_files or []:
     if isinstance(raw_t, str) and raw_t.strip():
         cmd.extend(["--tex", raw_t.strip()])
-for raw_b in params.get("bib_files") or []:
+for raw_b in raw_bib_files or []:
     if isinstance(raw_b, str) and raw_b.strip():
         cmd.extend(["--bib", raw_b.strip()])
 
@@ -263,7 +276,7 @@ if verifications:
     for row in verifications:
         discrepancies = row.get("discrepancies") or []
         if discrepancies:
-            lines.extend(["", f"### `{row.get('key', '')}` discrepancies"])
+            lines.extend(["", f"### `{_md_cell(row.get('key', ''))}` discrepancies"])
             lines.extend(f"- {_md_cell(d)}" for d in discrepancies)
 else:
     lines.append("- no cited keys extracted")
