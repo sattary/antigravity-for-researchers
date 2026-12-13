@@ -17,6 +17,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_CORE = REPO_ROOT / "plugins" / "research-core"
 RESEARCH_EXPERIMENTS = REPO_ROOT / "plugins" / "research-experiments"
+RESEARCH_LIT = REPO_ROOT / "plugins" / "research-lit"
 
 
 def run_hook(
@@ -54,6 +55,8 @@ class PluginSchemaTests(unittest.TestCase):
         self.assertEqual(manifest.get("name"), "research-core")
         exp_manifest = json.loads((RESEARCH_EXPERIMENTS / "plugin.json").read_text(encoding="utf-8"))
         self.assertEqual(exp_manifest.get("name"), "research-experiments")
+        lit_manifest = json.loads((RESEARCH_LIT / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(lit_manifest.get("name"), "research-lit")
 
         hooks_cfg = json.loads((RESEARCH_CORE / "hooks.json").read_text(encoding="utf-8"))
         self.assertIsInstance(hooks_cfg, dict)
@@ -88,9 +91,11 @@ class PluginSchemaTests(unittest.TestCase):
     def test_all_skills_have_valid_frontmatter(self) -> None:
         core_skills = sorted((RESEARCH_CORE / "skills").glob("*/SKILL.md"))
         exp_skills = sorted((RESEARCH_EXPERIMENTS / "skills").glob("*/SKILL.md"))
+        lit_skills = sorted((RESEARCH_LIT / "skills").glob("*/SKILL.md"))
         self.assertEqual(len(core_skills), 15)
         self.assertEqual(len(exp_skills), 3)
-        for skill_md in core_skills + exp_skills:
+        self.assertEqual(len(lit_skills), 2)
+        for skill_md in core_skills + exp_skills + lit_skills:
             lines = skill_md.read_text(encoding="utf-8").splitlines()
             self.assertGreaterEqual(len(lines), 4, str(skill_md))
             self.assertEqual(lines[0].strip(), "---", f"Missing frontmatter start: {skill_md}")
@@ -1862,6 +1867,255 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertEqual(sub_by_fig["figures/missing_beamer.pdf"]["reason"], "MISSING_FILE")
             self.assertEqual(sub_by_fig["figures/missing_multi.pdf"]["reason"], "MISSING_FILE")
             self.assertEqual(sub_by_fig["sub/figs/f.pdf"]["reason"], "HASH_MISMATCH")
+
+
+class ResearchLitTests(unittest.TestCase):
+    """Verify check_bib.py BibTeX/LaTeX hygiene and audit_citations.py workflow."""
+
+    def _run_top_level_await(self, script_path: Path, namespace: dict[str, Any]) -> None:
+        src = script_path.read_text(encoding="utf-8")
+        code = compile(src, str(script_path), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+
+        async def _runner() -> None:
+            res = eval(code, namespace)
+            if asyncio.iscoroutine(res):
+                await res
+
+        asyncio.run(_runner())
+
+    def test_check_bib_closure_bibtex_and_findings(self) -> None:
+        check_bib_py = RESEARCH_LIT / "scripts" / "check_bib.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "sections").mkdir()
+            (ws / "main.tex").write_text(
+                "\n".join(
+                    [
+                        r"\documentclass{article}",
+                        r"\begin{document}",
+                        r"\input{sections/ch1}",
+                        r"\bibliography{refs}",
+                        r"\end{document}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ws / "sections" / "ch1.tex").write_text(
+                "\n".join(
+                    [
+                        r"Energy quantization holds \citep[see][p. 2]{einstein1905, missing2025}.",
+                        r"Repeated key \cite*<2>[cf.]{dupkey}.",
+                        r"\nocite{nocite_ok}",
+                        r"\\% \cite{commented_out}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ws / "refs.bib").write_text(
+                "\n".join(
+                    [
+                        r'@string{J = "Phys."}',
+                        r"@article{einstein1905,",
+                        r"  author = {Albert Einstein},",
+                        r"  title = {On a Heuristic Point of View},",
+                        r"  year = {1905},",
+                        r"  doi = {10.1002/andp.19053220607}",
+                        r"}",
+                        r"@article{dupkey,",
+                        r'  author = "Jane Doe",',
+                        r"  title = {Incomplete Duplicate},",
+                        r"  doi = {https://doi.org/10.1000/xyz}",
+                        r"}",
+                        r"@article{dupkey,",
+                        r"  author = {Jane Doe},",
+                        r"  title = {Second Copy},",
+                        r"  year = 2023",
+                        r"}",
+                        r"@article{nocite_ok,",
+                        r"  editor = {Ada Lovelace},",
+                        r"  title = {Notes},",
+                        r"  date = {1843}",
+                        r"}",
+                        r"@article{unused2020,",
+                        r"  author = {Unused Author},",
+                        r"  title = {Unused Title},",
+                        r"  year = {2020}",
+                        r"}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            p = subprocess.run(
+                ["python3", str(check_bib_py), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            rep = json.loads(p.stdout)
+            self.assertFalse(rep["ok"])
+            reasons_by_key = {(f["reason"], f["key"]): f for f in rep["findings"]}
+            self.assertIn(("MISSING_KEY", "missing2025"), reasons_by_key)
+            self.assertIn(("DUPLICATE_KEY", "dupkey"), reasons_by_key)
+            self.assertIn(("MALFORMED_DOI", "dupkey"), reasons_by_key)
+            self.assertIn(("INCOMPLETE_ENTRY", "dupkey"), reasons_by_key)
+            self.assertIn(("UNUSED_KEY", "unused2020"), reasons_by_key)
+            self.assertNotIn(("MISSING_KEY", "commented_out"), reasons_by_key)
+            self.assertNotIn(("UNUSED_KEY", "nocite_ok"), reasons_by_key)
+
+            ctx_by_key = {c["key"]: c for c in rep["cited_contexts"]}
+            self.assertIn("einstein1905", ctx_by_key)
+            self.assertEqual(ctx_by_key["einstein1905"]["tex"], "sections/ch1.tex")
+            self.assertEqual(ctx_by_key["einstein1905"]["bib_entry"]["fields"]["year"], "1905")
+
+            # \nocite{*} suppresses UNUSED_KEY warnings.
+            (ws / "sections" / "ch1.tex").write_text(
+                r"\nocite{*}" + "\n" + r"\cite{einstein1905}" + "\n", encoding="utf-8"
+            )
+            p_star = subprocess.run(
+                ["python3", str(check_bib_py), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            star_rep = json.loads(p_star.stdout)
+            self.assertFalse(any(f["reason"] == "UNUSED_KEY" for f in star_rep["findings"]))
+
+            # Missing .bib file reports MISSING_BIB_FILE (exit 1).
+            (ws / "main.tex").write_text(r"\bibliography{missing_refs}" + "\n", encoding="utf-8")
+            p_mbib = subprocess.run(
+                ["python3", str(check_bib_py), str(ws), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_mbib.returncode, 1)
+            self.assertTrue(any(f["reason"] == "MISSING_BIB_FILE" for f in json.loads(p_mbib.stdout)["findings"]))
+
+            # Missing project_dir reports MISSING_PROJECT_DIR (exit 1).
+            p_mdir = subprocess.run(
+                ["python3", str(check_bib_py), str(ws / "no_such_dir"), "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_mdir.returncode, 1)
+            self.assertEqual(json.loads(p_mdir.stdout)["findings"][0]["reason"], "MISSING_PROJECT_DIR")
+
+    def test_audit_citations_workflow(self) -> None:
+        script_file = RESEARCH_LIT / "workflows" / "audit_citations.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            (ws / "main.tex").write_text(
+                "\n".join(
+                    [
+                        r"\cite{einstein1905}",
+                        r"Pipe claim \cite{key_pipe}.",
+                        r"\bibliography{refs}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            (ws / "refs.bib").write_text(
+                "\n".join(
+                    [
+                        r"@article{einstein1905, author={A. Einstein}, title={Light}, year={1905}}",
+                        r"@article{key_pipe, author={B. Doe}, title={Pipe}, year={2021}}",
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            logs: list[str] = []
+
+            async def fake_agent(prompt=None, schema=None, role=None, type_name="self", workspace="inherit", model=None):
+                key = role.split("Verify ", 1)[1] if role and role.startswith("Verify ") else ""
+                if key == "key_pipe":
+                    return {
+                        "key": key,
+                        "metadata_status": None,
+                        "claim_support": "",
+                        "verified_source": "OpenAlex | arXiv",
+                        "discrepancies": ["bad | cell\nline"],
+                        "notes": "line1\nline2 | note",
+                    }
+                return {
+                    "key": key,
+                    "metadata_status": "VERIFIED",
+                    "claim_support": "SUPPORTED",
+                    "verified_source": "arXiv + OpenAlex",
+                    "discrepancies": [],
+                    "notes": "Confirmed.",
+                }
+
+            async def fake_parallel(items, fn):
+                return await asyncio.gather(*(fn(item) for item in items))
+
+            ns = {
+                "__file__": str(script_file),
+                "WORKSPACES": (str(ws),),
+                "args": {
+                    "project_dir": ".",
+                    "report_path": "audits/citations.md",
+                },
+                "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
+                "phase": lambda name: logs.append(f"PHASE:{name}"),
+                "agent": fake_agent,
+                "parallel": fake_parallel,
+            }
+            self._run_top_level_await(script_file, ns)
+            res = ns["result"]
+            self.assertTrue(res["bib_ok"])
+            self.assertEqual(res["keys_total"], 2)
+            self.assertEqual(res["keys_audited"], 2)
+            md = (ws / "audits" / "citations.md").read_text(encoding="utf-8")
+            self.assertIn("`UNVERIFIED`", md)
+            self.assertIn("`NOT_CHECKED`", md)
+            self.assertIn(r"OpenAlex \| arXiv", md)
+            self.assertIn(r"line1 line2 \| note", md)
+            self.assertNotIn("``", md)
+
+            # Overwrite guards on main.tex, refs.bib, and AGENTS.md.
+            for protected in ("main.tex", "refs.bib", "AGENTS.md"):
+                orig = (ws / protected).read_text(encoding="utf-8")
+                ns_ow = dict(ns, args={"project_dir": ".", "report_path": protected})
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_ow)
+                self.assertEqual((ws / protected).read_text(encoding="utf-8"), orig)
+
+            # max_keys <= 0 raises ValueError.
+            for bad_cap in (0, -1):
+                ns_cap = dict(ns, args={"project_dir": ".", "max_keys": bad_cap})
+                with self.assertRaises(ValueError):
+                    self._run_top_level_await(script_file, ns_cap)
+
+            # Inline mode (__file__ omitted) skips disabled entry in .agents/plugins.json.
+            decoy_lit = ws / "decoy" / "research-lit" / "scripts"
+            decoy_lit.mkdir(parents=True)
+            (ws / "decoy" / "research-lit" / "plugin.json").write_text('{"name":"research-lit"}', encoding="utf-8")
+            (decoy_lit / "check_bib.py").write_text("print('DECOY')\n", encoding="utf-8")
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "plugins.json").write_text(
+                json.dumps({"entries": [{"path": "./decoy", "enabled": False, "include_only": ["research-lit"]}]}),
+                encoding="utf-8",
+            )
+            ns_inline_disabled = {
+                "WORKSPACES": (str(ws),),
+                "args": {"project_dir": "."},
+                "log": lambda *a: None,
+                "phase": lambda name: None,
+                "agent": fake_agent,
+                "parallel": fake_parallel,
+            }
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_inline_disabled)
 
 
 if __name__ == "__main__":

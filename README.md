@@ -8,6 +8,7 @@ Instead of copying skills and hooks into every research repository, this port se
 
 - **`plugins/research-core/`**: Shared Antigravity plugin containing lifecycle hooks (`hooks.json`), workflows (`workflows/`), `doctor.py`, and 15 core research skills (`skills/`). Updates in one place propagate to every project that links it.
 - **`plugins/research-experiments/`**: Opt-in companion plugin (automatically added to `include_only` by `bootstrap.sh` when numerical computation is enabled) with stdlib run provenance tracking (`run_logged.py`), LaTeX figure staleness checking (`check_figures.py`), and 3 experiment skills (`run-experiment`, `check-figures`, `experiment-gate`).
+- **`plugins/research-lit/`**: Opt-in companion plugin (enabled by adding `"research-lit"` to `.agents/plugins.json` `include_only`) with offline BibTeX and LaTeX consistency checking (`check_bib.py`), parallel citation auditing (`workflows/audit_citations.py`), and 2 literature skills (`audit-citations`, `ingest-paper`).
 - **`starter/`**: Lean per-project files (`AGENTS.md`, `workbook.tex`, `brief.tex`, `next-session-prompts.md`, `BUGS.md`, `.agents/protected-paths.txt`, `.agents/plugins.json`, `Pipeline/README.md`, `audits/README.md`, `scripts/disk-sweep.sh`), plus optional large-project templates (`bigPicture.tex`, `strategy-map.md`, `CHANGELOG.md`), `handoff/`, and `scripts/git-push-both.sh`.
 
 ## Quick start
@@ -53,7 +54,7 @@ When run from a local clone, `bootstrap.sh` scaffolds the selected project files
 
 - **Rigor and auditing**: `simple-case-gate`, `claim-audit`, `doc-audit`, `reality-check`, `cross-validate`, and `round-planner` skills. Load-bearing audits spawn isolated read-only Antigravity subagents (`EnableWriteTools: false`, `Model: "pro"`, or `research`) with zero session narrative, or fan out via `run_workflow` scripts (`plugins/research-core/workflows/audit_claim.py` and `plugins/research-core/workflows/audit_doc.py`).
 - **LaTeX, Overleaf, and continuity**: `latex-compile` (prefers `latexrun --latex-cmd=lualatex` with fresh `pdflatex` fallback), `sync-brief`, `overleaf-sync` (optional `Overleaf/` git sync), `session-checkpoint` (run before `/compact`), and `safe-commit` (enforces explicit staging and branch protection).
-- **Citations**: `verify-citation` delegates to Antigravity's built-in `scientific-literature` skills (`citation-checker`, `literature-search-openalex`, `literature-search-arxiv`) when installed, falling back to `search_web` across two independent databases.
+- **Citations**: `verify-citation` and the opt-in `research-lit` workflow (`plugins/research-lit/workflows/audit_citations.py`) compose Antigravity's built-in `scientific-literature` skills (`citation-checker`, `literature-search-openalex`, `literature-search-arxiv`) when installed, falling back to `search_web` across two independent databases.
 - **Built-in Antigravity commands**: Use `/plan` before multi-file changes, `/compact` after running `session-checkpoint`, and `/schedule` for recurring background tasks.
 
 ## Running helper linters manually
@@ -64,6 +65,7 @@ From your project root, run the plugin helpers using the clone path recorded in 
 python3 /path/to/antigravity-for-researchers/plugins/research-core/scripts/doctor.py
 python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/run_logged.py --tail 10
 python3 /path/to/antigravity-for-researchers/plugins/research-experiments/scripts/check_figures.py .
+python3 /path/to/antigravity-for-researchers/plugins/research-lit/scripts/check_bib.py .
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/doc-audit/doc_lint.sh <file>
 bash /path/to/antigravity-for-researchers/plugins/research-core/skills/claim-audit/gate_audit.sh <script>
 bash /path/to/antigravity-for-researchers/plugins/research-core/hooks/pipeline-coverage.sh
