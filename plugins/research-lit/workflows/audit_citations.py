@@ -53,14 +53,15 @@ def _md_cell(value: Any) -> str:
     )
 
 
-def _md_code(value: Any) -> str:
+def _md_code(value: Any, *, in_table: bool = True) -> str:
     text = (
         str(value if value is not None else "")
         .replace("\r\n", " ")
         .replace("\r", " ")
         .replace("\n", " ")
-        .replace("|", "\\|")
     )
+    if in_table:
+        text = text.replace("|", "\\|")
     if not text:
         return ""
     runs = [len(m.group(0)) for m in re.finditer(r"`+", text)]
@@ -146,6 +147,8 @@ if report_path_raw:
     out_path = Path(os.path.expanduser(report_path_raw))
     if not out_path.is_absolute():
         out_path = proj_dir / out_path
+    if out_path.exists() and out_path.is_dir():
+        raise ValueError(f"report_path must be a file, not a directory: {out_path}")
 
 raw_tex_files = params.get("tex_files")
 if raw_tex_files is not None:
@@ -298,7 +301,7 @@ if verifications:
     for row in verifications:
         discrepancies = row.get("discrepancies") or []
         if discrepancies:
-            lines.extend(["", f"### {_md_code(row.get('key', ''))} discrepancies"])
+            lines.extend(["", f"### {_md_code(row.get('key', ''), in_table=False)} discrepancies"])
             lines.extend(f"- {_md_cell(d)}" for d in discrepancies)
 else:
     lines.append("- no cited keys extracted")

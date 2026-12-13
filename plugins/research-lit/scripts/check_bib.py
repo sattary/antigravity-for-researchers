@@ -22,7 +22,8 @@ BIB_ENTRY_START_RE = re.compile(r"@([A-Za-z]+)\s*([{(])")
 IGNORED_BIB_TYPES = frozenset({"comment", "preamble", "string"})
 TEX_NOISE_RE = re.compile(
     r"(?P<env>\\begin\{(?P<ename>verbatim\*?|Verbatim|lstlisting)\}.*?\\end\{(?P=ename)\})"
-    r"|(?P<verb>\\verb\*?(?P<d>[^A-Za-z\s\n*])(?:(?!(?P=d))[^\n])*(?P=d))"
+    r"|(?P<verb_star>\\verb\*(?P<ds>[^A-Za-z\s\n])(?:(?!(?P=ds))[^\n])*(?P=ds))"
+    r"|(?P<verb>\\verb(?P<d>[^A-Za-z\s\n*])(?:(?!(?P=d))[^\n])*(?P=d))"
     r"|(?P<comment>(?<!\\)(?P<bs>(?:\\\\)*)%[^\n]*)",
     re.DOTALL,
 )
@@ -326,8 +327,10 @@ def _parse_bib_fields(body: str) -> tuple[str, dict[str, str]]:
         k_end += 1
     key = body[k_start:k_end]
     comma_pos = _skip_bib_ws(body, k_end)
-    if comma_pos >= n_body or body[comma_pos] != ",":
+    if comma_pos >= n_body:
         return key, {}
+    if body[comma_pos] != ",":
+        return "", {}
     rest = body[comma_pos + 1 :]
     n = len(rest)
     i = 0
@@ -428,7 +431,11 @@ def parse_bib_file(bib_path: Path, root: Path) -> list[dict[str, Any]]:
         delim_pos = match.end() - 1
         grp = _consume_bib_body(raw, delim_pos, open_ch)
         if grp is None:
-            pos = match.end()
+            if etype in IGNORED_BIB_TYPES:
+                eol = raw.find("\n", delim_pos + 1)
+                pos = n if eol == -1 else eol + 1
+            else:
+                pos = match.end()
             continue
         body, end_pos = grp
         pos = end_pos
@@ -646,7 +653,7 @@ def check_bib(
         if not had_warn and len(by_key[k]) == 1:
             clean_used += 1
 
-    if not saw_nocite_star:
+    if not saw_nocite_star and not (tex_files and not scans):
         for k, defs in sorted(by_key.items()):
             if k not in all_used_keys:
                 d = defs[0]

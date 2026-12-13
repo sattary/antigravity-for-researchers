@@ -82,6 +82,11 @@ When run from a local clone, `bootstrap.sh` scaffolds the selected project files
 | Experiments | Run code and log SHA, seed, diff, and outputs | `run-experiment` | `research-experiments` |
 | Experiments | Check physical, mathematical, or convergence gates | `experiment-gate` | `research-experiments` |
 | Experiments | Check LaTeX figures for staleness or hash mismatch | `check-figures` | `research-experiments` |
+| LaTeX & Sync | Compile `.tex` and fix errors and layout warnings | `latex-compile` | `research-core` |
+| LaTeX & Sync | Sync settled results from `workbook.tex` to `brief.tex` | `sync-brief` | `research-core` |
+| LaTeX & Sync | Sync a local `Overleaf/` git clone safely | `overleaf-sync` | `research-core` |
+| Continuity | Snapshot session state before `/compact` or ending | `session-checkpoint` | `research-core` |
+| Continuity | Stage explicit files and commit on a research branch | `safe-commit` | `research-core` |
 
 ## Running helper linters manually
 

@@ -118,10 +118,13 @@ class PluginSchemaTests(unittest.TestCase):
                 self.assertTrue(target.exists(), f"Broken link {lk} in {skill_md}")
 
         readme = REPO_ROOT / "README.md"
-        for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", readme.read_text(encoding="utf-8")):
+        readme_text = readme.read_text(encoding="utf-8")
+        for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", readme_text):
             if lk.startswith(("http://", "https://", "#")):
                 continue
             self.assertTrue((REPO_ROOT / lk.split("#")[0]).resolve().exists(), f"Broken README link: {lk}")
+        for skill_md in core_skills + exp_skills + lit_skills:
+            self.assertIn(f"`{skill_md.parent.name}`", readme_text, f"Missing from README.md: {skill_md.parent.name}")
 
     def test_starter_agents_and_bugs_under_caps(self) -> None:
         self.assertLess((REPO_ROOT / "starter" / "AGENTS.md").stat().st_size, 24000)
@@ -854,6 +857,21 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                 cfg = json.loads((pdir / ".agents" / "plugins.json").read_text(encoding="utf-8"))
                 self.assertEqual(cfg["entries"][0]["include_only"], expected_packs)
 
+            # Local idempotent re-run prints real local doctor.py path in --enable-pack tip.
+            p_rerun = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
+                input=answers,
+                text=True,
+                cwd=str(proj),
+                env=env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(p_rerun.returncode, 0, p_rerun.stderr + p_rerun.stdout)
+            self.assertIn(str(RESEARCH_CORE / "scripts" / "doctor.py"), p_rerun.stdout)
+            self.assertNotIn("/path/to/antigravity-for-researchers", p_rerun.stdout)
+
     def test_git_push_both_idempotent_and_multi_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1313,7 +1331,7 @@ class DoctorTests(unittest.TestCase):
             for bad_args, exp_rc in [
                 (["--disable-pack", "research-core", "--json"], 2),
                 (["--enable-pack", "research-lit", "--disable-pack", "research-lit", "--json"], 2),
-                (["--enable-pack", "bogus"], 2),
+                (["--enable-pack", "bogus", "--json"], 2),
             ]:
                 p_bad_cli = subprocess.run(
                     ["python3", str(doctor), str(proj), *bad_args],
@@ -1322,6 +1340,7 @@ class DoctorTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(p_bad_cli.returncode, exp_rc, bad_args)
+                self.assertFalse(json.loads(p_bad_cli.stdout)["ok"])
                 self.assertEqual((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"), plugins_snapshot)
 
             # Disabling a pack when include_only is omitted converts to explicit include_only.
@@ -1364,6 +1383,70 @@ class DoctorTests(unittest.TestCase):
             self.assertIsNone(split_cfg["entries"][0].get("enabled", None))
             self.assertFalse(split_cfg["entries"][1]["enabled"])
             self.assertEqual(json.loads(p_dis_single.stdout)["active_packs"], ["research-core"])
+
+            # Re-enabling a disabled single-plugin entry restores enabled=True cleanly.
+            p_reen_single = subprocess.run(
+                ["python3", str(doctor), str(split_ws), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_reen_single.returncode, 0, p_reen_single.stderr + p_reen_single.stdout)
+            reen_rep = json.loads(p_reen_single.stdout)
+            self.assertTrue(reen_rep["changed"])
+            self.assertEqual(reen_rep["active_packs"], ["research-core", "research-lit"])
+            split_cfg_after = json.loads((split_ws / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+            self.assertTrue(split_cfg_after["entries"][1]["enabled"])
+
+            # Filesystem type collisions (.agents is a file; plugins.json is a directory) return JSON exit 1 without tracebacks.
+            file_agents_ws = Path(tmp) / "file_agents_ws"
+            file_agents_ws.mkdir()
+            (file_agents_ws / ".agents").write_text("not a dir\n", encoding="utf-8")
+            p_fa = subprocess.run(
+                ["python3", str(doctor), str(file_agents_ws), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_fa.returncode, 1)
+            self.assertFalse(json.loads(p_fa.stdout)["ok"])
+
+            dir_pjson_ws = Path(tmp) / "dir_pjson_ws"
+            (dir_pjson_ws / ".agents" / "plugins.json").mkdir(parents=True)
+            p_dp = subprocess.run(
+                ["python3", str(doctor), str(dir_pjson_ws), "--enable-pack", "research-lit", "--json"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_dp.returncode, 1)
+            self.assertFalse(json.loads(p_dp.stdout)["ok"])
+
+            # Disabled entry with missing path is ignored; corrupt child plugin.json is not silently PASS.
+            mixed_ws = Path(tmp) / "mixed_ws"
+            (mixed_ws / ".agents").mkdir(parents=True)
+            (mixed_ws / "AGENTS.md").write_text("# AGENTS\n## Files\n- AGENTS.md\n## Current status\nok\n", encoding="utf-8")
+            bad_plug_root = mixed_ws / "plug_root"
+            for pname in ("research-core", "research-lit"):
+                shutil.copytree(REPO_ROOT / "plugins" / pname, bad_plug_root / pname)
+            (bad_plug_root / "research-lit" / "plugin.json").write_text("{corrupt", encoding="utf-8")
+            (mixed_ws / ".agents" / "plugins.json").write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {"path": "/no/such/disabled/path", "enabled": False},
+                            {"path": str(bad_plug_root), "include_only": ["research-core", "research-lit"]},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_mix = subprocess.run(["python3", str(doctor), str(mixed_ws), "--json"], capture_output=True, text=True, check=False)
+            self.assertEqual(p_mix.returncode, 0, p_mix.stdout)
+            mix_rep = json.loads(p_mix.stdout)
+            self.assertEqual(mix_rep["active_packs"], ["research-core"])
+            mix_checks = {c["name"]: c for c in mix_rep["checks"]}
+            self.assertEqual(mix_checks["plugins.json"]["status"], "WARN")
 
             # Missing project_dir with --enable-pack exits 1 and creates nothing.
             no_proj = Path(tmp) / "no_proj_pack"
@@ -1423,8 +1506,9 @@ class DoctorTests(unittest.TestCase):
             )
             p_typo = subprocess.run(["python3", str(doctor), str(typo_ws), "--json"], capture_output=True, text=True, check=False)
             self.assertEqual(p_typo.returncode, 0, p_typo.stdout)
-            typo_checks = {c["name"]: c["status"] for c in json.loads(p_typo.stdout)["checks"]}
-            self.assertEqual(typo_checks["plugins.json"], "WARN")
+            typo_checks = {c["name"]: c for c in json.loads(p_typo.stdout)["checks"]}
+            self.assertEqual(typo_checks["plugins.json"]["status"], "WARN")
+            self.assertNotIn("--disable-pack", typo_checks["plugins.json"]["fix"])
 
             # Symlinked .agents/plugins.json remains a symlink after --enable-pack.
             sym_ws = Path(tmp) / "sym_ws"
@@ -2252,22 +2336,28 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(p_mdir.returncode, 1)
             self.assertEqual(json.loads(p_mdir.stdout)["findings"][0]["reason"], "MISSING_PROJECT_DIR")
 
-            # Explicit missing --tex reports ONLY MISSING_TEX_FILE (no spurious UNUSED_KEY, exit 1).
-            p_tex_miss = subprocess.run(
-                ["python3", str(check_bib_py), str(ws), "--tex", "does_not_exist.tex", "--json"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(p_tex_miss.returncode, 1)
-            miss_findings = json.loads(p_tex_miss.stdout)["findings"]
-            self.assertEqual([f["reason"] for f in miss_findings], ["MISSING_TEX_FILE"])
+            # Explicit missing --tex reports ONLY MISSING_TEX_FILE even with explicit --bib (exit 1).
+            for bib_extra in ([], ["--bib", "refs.bib"]):
+                p_tex_miss = subprocess.run(
+                    ["python3", str(check_bib_py), str(ws), "--tex", "does_not_exist.tex", *bib_extra, "--json"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(p_tex_miss.returncode, 1)
+                miss_reasons = [f["reason"] for f in json.loads(p_tex_miss.stdout)["findings"]]
+                self.assertIn("MISSING_TEX_FILE", miss_reasons, bib_extra)
+                self.assertNotIn("UNUSED_KEY", miss_reasons, bib_extra)
+                if not bib_extra:
+                    self.assertEqual(miss_reasons, ["MISSING_TEX_FILE"])
 
-            # Paren entries, braced quotes in "...", % comments anywhere, # concat, global (pre)(post), verb/verbatim, \citeurl/\footcitetext.
+            # Paren entries, braced quotes in "...", % comments anywhere, unclosed @comment, bad key space, \verb**...*.
             (ws / "refs.bib").write_text(
                 "\n".join(
                     [
                         r"% @article{fake_pct_comment, author={X}, title={Y}, year={2020}}",
+                        r"@comment{ unbalanced { @article{ghost_in_comment, author={X}, title={Y}, year={2020}} }",
+                        r"@article{bad key, author={A}, title={Bad Key}, year={2020}}",
                         r"@article(paren_unbal, author={B}, title={1) Unbalanced}, year=2024)",
                         r'@article(paren_quote, author={C}, title={5" display}, year=2024)',
                         r"@article{ % comment, comma",
@@ -2306,7 +2396,7 @@ class ResearchLitTests(unittest.TestCase):
                         r"\parencites(g1)(g2){q_paren}{g_miss1}",
                         r"\Cites(gpre){g_miss2}{g_miss3}",
                         r"\citeurl{m_url} \footcitetext{m_foottext}",
-                        r"\verb|\cite{k_verb}| \verb|100% \cite{k_verb2}| \cite{k_after_verb}",
+                        r"\verb|\cite{k_verb}| \verb|100% \cite{k_verb2}| \verb** \cite{k_star_verb} * \cite{k_after_verb}",
                         r"\begin{verbatim}",
                         r"\cite{k_verbatim}",
                         r"\end{verbatim}",
@@ -2327,13 +2417,13 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(p_edge.returncode, 1)
             edge_rep = json.loads(p_edge.stdout)
             edge_findings = {(f["reason"], f["key"]): f for f in edge_rep["findings"]}
-            for no_unused in ("fake_pct_comment", "c_key", "q_brace", "q_paren"):
+            for no_unused in ("fake_pct_comment", "ghost_in_comment", "bad", "c_key", "q_brace", "q_paren"):
                 self.assertNotIn(("UNUSED_KEY", no_unused), edge_findings, no_unused)
             for no_inc in ("concat_doi", "paren_unbal", "c_key", "q_brace", "q_paren"):
                 self.assertNotIn(("INCOMPLETE_ENTRY", no_inc), edge_findings, no_inc)
             self.assertNotIn(("MALFORMED_DOI", "concat_doi"), edge_findings)
             self.assertNotIn(("MISSING_KEY", "paren_quote"), edge_findings)
-            for no_verb in ("k_verb", "k_verb2", "k_verbatim"):
+            for no_verb in ("k_verb", "k_verb2", "k_star_verb", "k_verbatim"):
                 self.assertNotIn(("MISSING_KEY", no_verb), edge_findings, no_verb)
             for mk in (
                 "m_t",
@@ -2516,8 +2606,15 @@ class ResearchLitTests(unittest.TestCase):
             self._run_top_level_await(script_file, ns_sub)
             sub_md = (subproj / "audits" / "sub.md").read_text(encoding="utf-8")
             self.assertNotIn("\n# INJECTED", sub_md)
-            self.assertIn("``k`1\\|x # INJECTED``", sub_md)
+            self.assertIn("| ``k`1\\|x # INJECTED`` |", sub_md)
+            self.assertIn("### ``k`1|x # INJECTED`` discrepancies", sub_md)
             self.assertNotIn(r"\`", sub_md)
+
+            # Existing directory as report_path raises ValueError cleanly.
+            (subproj / "existing_rep_dir").mkdir()
+            ns_dir_rep = dict(ns_sub, args={"project_dir": "subproj", "report_path": "existing_rep_dir"})
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(script_file, ns_dir_rep)
 
 
 if __name__ == "__main__":

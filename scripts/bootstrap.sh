@@ -210,13 +210,14 @@ fi
 # Wire Antigravity research-core plugin via .agents/plugins.json.
 say ""
 say "Antigravity plugin wiring:"
+PLUGIN_ROOT=""
+if [ -n "$REPO_LOCAL" ]; then
+    PLUGIN_ROOT="$REPO_LOCAL/plugins"
+fi
 if [ -e ".agents/plugins.json" ]; then
     say "  skip .agents/plugins.json (already exists -- not overwriting)"
 else
-    PLUGIN_ROOT=""
-    if [ -n "$REPO_LOCAL" ]; then
-        PLUGIN_ROOT="$REPO_LOCAL/plugins"
-    elif command -v git >/dev/null 2>&1; then
+    if [ -z "$PLUGIN_ROOT" ] && command -v git >/dev/null 2>&1; then
         PLUGIN_CLONE="${AFR_PLUGIN_DIR:-$HOME/.local/share/antigravity-for-researchers}"
         if [ -d "$PLUGIN_CLONE/plugins/research-core" ]; then
             PLUGIN_ROOT="$PLUGIN_CLONE/plugins"
