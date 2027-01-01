@@ -1,0 +1,67 @@
+# afr-style-version: 1.0.0
+# afr-palette-ink: #1A1A1A
+# afr-palette-blue: #0072B2
+# afr-palette-orange: #D55E00
+# afr-palette-green: #009E73
+# afr-palette-purple: #CC79A7
+# afr-palette-sky: #56B4E9
+# afr-palette-yellow: #F0E442
+# afr-palette-gray: #6B7280
+# afr-palette-grid: #E5E7EB
+# afr-fill-only: sky, yellow
+# afr-preset-default-single-mm: 89.0
+# afr-preset-default-double-mm: 183.0
+# afr-preset-nature-single-mm: 89.0
+# afr-preset-nature-double-mm: 183.0
+# afr-preset-aps-single-mm: 85.0
+# afr-preset-aps-double-mm: 172.0
+# afr-preset-ieee-single-mm: 88.9
+# afr-preset-ieee-double-mm: 182.0
+# afr-preset-science-single-mm: 57.0
+# afr-preset-science-double-mm: 184.0
+# afr-fonts-serif: STIX Two Text, STIX
+# afr-fonts-sans: Helvetica, Arial, Liberation Sans
+# afr-colormap-sequential: viridis
+# afr-colormap-diverging: RdBu_r
+# afr-colormap-banned: jet, rainbow, hsv, gist_rainbow
+# afr-layouts: 1x1, 2x1, 1x2, 2x2, 1+2, 2+1
+# afr-widths-note: token widths are mirrored in afr-style.json and afr-schematic.tex
+font.family: serif
+font.serif: STIX Two Text, STIX
+font.sans-serif: Helvetica, Arial, Liberation Sans
+mathtext.fontset: stix
+font.size: 8
+axes.labelsize: 8
+axes.titlesize: 8
+figure.titlesize: 8
+xtick.labelsize: 7
+ytick.labelsize: 7
+legend.fontsize: 7
+axes.linewidth: 0.6
+lines.linewidth: 1.2
+lines.markersize: 4.0
+lines.linestyle: -
+grid.linewidth: 0.4
+grid.color: #E5E7EB
+xtick.major.width: 0.6
+ytick.major.width: 0.6
+xtick.major.size: 3.0
+ytick.major.size: 3.0
+errorbar.capsize: 2.5
+axes.edgecolor: #1A1A1A
+axes.labelcolor: #1A1A1A
+text.color: #1A1A1A
+xtick.color: #1A1A1A
+ytick.color: #1A1A1A
+axes.prop_cycle: cycler('color', ['#0072B2', '#D55E00', '#009E73', '#CC79A7'])
+image.cmap: viridis
+axes.grid: False
+axes.spines.top: False
+axes.spines.right: False
+pdf.fonttype: 42
+ps.fonttype: 42
+svg.fonttype: path
+savefig.dpi: 300
+figure.dpi: 300
+savefig.bbox: standard
+lines.solid_capstyle: butt

@@ -1,0 +1,121 @@
+{
+  "version": "1.0.0",
+  "journal_presets": {
+    "default": {"single_mm": 89.0, "double_mm": 183.0},
+    "nature": {"single_mm": 89.0, "double_mm": 183.0},
+    "aps": {"single_mm": 85.0, "double_mm": 172.0},
+    "ieee": {"single_mm": 88.9, "double_mm": 182.0},
+    "science": {"single_mm": 57.0, "double_mm": 184.0}
+  },
+  "width_tokens": ["single", "double"],
+  "palette": {
+    "ink": "#1A1A1A",
+    "blue": "#0072B2",
+    "orange": "#D55E00",
+    "green": "#009E73",
+    "purple": "#CC79A7",
+    "sky": "#56B4E9",
+    "yellow": "#F0E442",
+    "gray": "#6B7280",
+    "grid": "#E5E7EB"
+  },
+  "fill_only": ["sky", "yellow"],
+  "line_series": ["blue", "orange", "green", "purple"],
+  "colormaps": {
+    "sequential": "viridis",
+    "diverging": "RdBu_r",
+    "banned": ["jet", "rainbow", "hsv", "gist_rainbow"]
+  },
+  "typography": {
+    "default_profile": "serif",
+    "profiles": {
+      "serif": ["STIX Two Text", "STIX"],
+      "sans": ["Helvetica", "Arial", "Liberation Sans"]
+    },
+    "sans_allowed_presets": ["nature", "science"],
+    "base_pt": 8.0,
+    "ticks_pt": 7.0,
+    "legend_pt": 7.0,
+    "floor_pt": 6.0,
+    "math_fontset": "stix",
+    "pdf_fonttype": 42,
+    "ps_fonttype": 42,
+    "svg_fonttype": "path"
+  },
+  "lines": {
+    "line_width": 1.2,
+    "thin_line_width": 0.8,
+    "axes_line_width": 0.6,
+    "grid_line_width": 0.4,
+    "marker_size": 4.0,
+    "errorbar_capsize": 2.5,
+    "tick_width": 0.6,
+    "tick_length": 3.0,
+    "styles": ["-", "--", "-.", ":"],
+    "markers": ["o", "s", "^", "D", "v", "P", "X", "*"]
+  },
+  "export": {
+    "png_dpi": 300,
+    "formats": ["pdf", "png", "svg"],
+    "fixed_page_box": true,
+    "bbox_inches_tight": false,
+    "svg_converter": "pdftocairo -svg"
+  },
+  "layout": {
+    "engine": "constrained",
+    "allowed": ["1x1", "2x1", "1x2", "2x2", "1+2", "2+1"],
+    "grids": {
+      "1x1": [1, 1],
+      "2x1": [2, 1],
+      "1x2": [1, 2],
+      "2x2": [2, 2]
+    }
+  },
+  "canvas": {
+    "schematic_grid_mm": 1.0,
+    "schematic_margin_mm": 2.0,
+    "mm_per_inch": 25.4,
+    "svg_px_per_mm": 3.779528
+  },
+  "mplstyle": {
+    "font.family": "serif",
+    "font.serif": "STIX Two Text, STIX",
+    "font.sans-serif": "Helvetica, Arial, Liberation Sans",
+    "mathtext.fontset": "stix",
+    "font.size": 8,
+    "axes.labelsize": 8,
+    "axes.titlesize": 8,
+    "figure.titlesize": 8,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "legend.fontsize": 7,
+    "axes.linewidth": 0.6,
+    "lines.linewidth": 1.2,
+    "lines.markersize": 4.0,
+    "lines.linestyle": "-",
+    "grid.linewidth": 0.4,
+    "grid.color": "#E5E7EB",
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "xtick.major.size": 3.0,
+    "ytick.major.size": 3.0,
+    "errorbar.capsize": 2.5,
+    "axes.edgecolor": "#1A1A1A",
+    "axes.labelcolor": "#1A1A1A",
+    "text.color": "#1A1A1A",
+    "xtick.color": "#1A1A1A",
+    "ytick.color": "#1A1A1A",
+    "axes.prop_cycle": "cycler('color', ['#0072B2', '#D55E00', '#009E73', '#CC79A7'])",
+    "image.cmap": "viridis",
+    "axes.grid": false,
+    "axes.spines.top": false,
+    "axes.spines.right": false,
+    "pdf.fonttype": 42,
+    "ps.fonttype": 42,
+    "svg.fonttype": "path",
+    "savefig.dpi": 300,
+    "figure.dpi": 300,
+    "savefig.bbox": "standard",
+    "lines.solid_capstyle": "butt"
+  }
+}

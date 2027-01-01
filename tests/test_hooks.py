@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import subprocess
 import tempfile
 import unittest
 from typing import Any
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_CORE = REPO_ROOT / "plugins" / "research-core"
@@ -93,7 +96,7 @@ class PluginSchemaTests(unittest.TestCase):
         core_skills = sorted((RESEARCH_CORE / "skills").glob("*/SKILL.md"))
         exp_skills = sorted((RESEARCH_EXPERIMENTS / "skills").glob("*/SKILL.md"))
         lit_skills = sorted((RESEARCH_LIT / "skills").glob("*/SKILL.md"))
-        self.assertEqual(len(core_skills), 15)
+        self.assertEqual(len(core_skills), 21)
         self.assertEqual(len(exp_skills), 3)
         self.assertEqual(len(lit_skills), 2)
         for skill_md in core_skills + exp_skills + lit_skills:
@@ -129,6 +132,33 @@ class PluginSchemaTests(unittest.TestCase):
     def test_starter_agents_and_bugs_under_caps(self) -> None:
         self.assertLess((REPO_ROOT / "starter" / "AGENTS.md").stat().st_size, 24000)
         self.assertLess((REPO_ROOT / "starter" / "BUGS.md").stat().st_size, 4000)
+
+    def test_docs_license_and_numerics_scaffold_consistency(self) -> None:
+        license_text = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn(
+            "Copyright (c) 2026 Mehregan Doroudiani\nCopyright (c) 2026 sattary",
+            license_text,
+        )
+
+        sync_brief = (RESEARCH_CORE / "skills" / "sync-brief" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`ESTABLISHED` / `CONJECTURED` / `OPEN`", sync_brief)
+        self.assertNotIn("CORRECTED", sync_brief)
+
+        run_experiment = (
+            RESEARCH_EXPERIMENTS / "skills" / "run-experiment" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        for token in ("DIR_EXISTS", "is_dir: true", "bytes: null", "sha256: null"):
+            self.assertIn(token, run_experiment)
+
+        ingest_paper = (
+            RESEARCH_LIT / "skills" / "ingest-paper" / "SKILL.md"
+        ).read_text(encoding="utf-8")
+        self.assertIn("hygiene checker", ingest_paper)
+        self.assertIn("not a full BibTeX syntax validator", ingest_paper)
+
+        numerics_readme = REPO_ROOT / "starter" / "numerics" / "README.md"
+        self.assertTrue(numerics_readme.is_file())
+        self.assertIn("numerics/", numerics_readme.read_text(encoding="utf-8"))
 
 
 class SafetyGuardTests(unittest.TestCase):
@@ -242,6 +272,152 @@ class SafetyGuardTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertEqual(out, {})
+
+    def test_newline_redirects_writers_git_and_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "protected-paths.txt").write_text(
+                "workbook.tex\nnumerics/validated.json\n",
+                encoding="utf-8",
+            )
+
+            def run_cmd(cmd: str) -> dict[str, Any]:
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/safety-guard.py"],
+                    {"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}, "cwd": str(ws)},
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                return out
+
+            # Unquoted newline must split into separate commands.
+            self.assertEqual(run_cmd("echo hi\nrm -rf /tmp/x").get("decision"), "force_ask")
+            self.assertEqual(run_cmd("echo hi\ngit reset --hard").get("decision"), "force_ask")
+            self.assertEqual(run_cmd("bash -c 'echo hi\nrm -rf /tmp/x'").get("decision"), "force_ask")
+            # Quoted newline stays inside the argument and is not a new command.
+            self.assertEqual(run_cmd("printf 'a\nrm -rf /tmp/x'"), {})
+
+            # Redirect targets are parsed after quote removal.
+            for cmd in (
+                'echo bad > "workbook.tex"',
+                "echo bad > 'workbook.tex'",
+                "echo bad >& workbook.tex",
+                "echo bad >| workbook.tex",
+            ):
+                self.assertEqual(run_cmd(cmd).get("decision"), "deny", cmd)
+            self.assertEqual(run_cmd("echo ok 2>&1"), {})
+            self.assertEqual(run_cmd("echo ok >& 2"), {})
+            # Dynamic redirect targets cannot be resolved safely.
+            for cmd in ("echo bad > $TARGET", 'echo bad > "${OUT}"', "echo bad > `echo f`"):
+                self.assertEqual(run_cmd(cmd).get("decision"), "force_ask", cmd)
+
+            # Indirect writers targeting protected paths are denied.
+            for cmd in (
+                "echo x | tee workbook.tex",
+                "echo x | tee -a workbook.tex",
+                "sed -i 's/a/b/' workbook.tex",
+                "sed -i.bak 's/a/b/' numerics/validated.json",
+                "cp /tmp/x workbook.tex",
+                "python3 -c \"open('workbook.tex', 'w').write('x')\"",
+                "python3 -c \"from pathlib import Path; Path('workbook.tex').write_text('x')\"",
+                "python3 -c \"import shutil; shutil.copy('a', 'workbook.tex')\"",
+                "python3 -c \"import os; os.replace('a', 'workbook.tex')\"",
+            ):
+                self.assertEqual(run_cmd(cmd).get("decision"), "deny", cmd)
+            # Dynamic Python write with protected paths configured asks first.
+            self.assertEqual(
+                run_cmd("python3 -c \"open(target, 'w').write('x')\"").get("decision"),
+                "force_ask",
+            )
+            for safe_cmd in (
+                "sed 's/a/b/' workbook.tex",
+                "cp workbook.tex /tmp/x",
+                "python3 -c \"open('workbook.tex').read()\"",
+                "python3 -c \"print('ok')\"",
+                "python3 -c \"from pathlib import Path; Path('scratch.txt').write_text('x')\"",
+            ):
+                self.assertEqual(run_cmd(safe_cmd), {}, safe_cmd)
+
+            # Destructive git subcommands prompt; clean dry runs stay quiet.
+            for cmd in (
+                "git restore workbook.tex",
+                "git restore --staged workbook.tex",
+                "git checkout -- workbook.tex",
+                "git checkout .",
+                "git stash drop",
+                "git stash clear",
+                "git add :/",
+                "git -C /tmp/repo restore notes.txt",
+            ):
+                self.assertEqual(run_cmd(cmd).get("decision"), "force_ask", cmd)
+            for cmd in (
+                "git clean -n",
+                "git clean --dry-run",
+                "git clean -nd",
+                "git checkout main",
+                "git stash list",
+            ):
+                self.assertEqual(run_cmd(cmd), {}, cmd)
+
+            # Credential paths are denied for read tools.
+            credential_targets = (
+                ".env",
+                ".env.production",
+                "secrets/server.pem",
+                "keys/id_ed25519",
+                "id_rsa.pub",
+                "id_ecdsa",
+                "id_dsa",
+                ".git-credentials",
+                ".netrc",
+                "home.netrc",
+                ".gnupg/private-keys-v1.d/abc.key",
+                "backup.agekey",
+            )
+            allowed_targets = (
+                ".env.example",
+                ".env.sample",
+                ".env.template",
+                "README.md",
+                "numerics/data.json",
+            )
+            for target in credential_targets:
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/safety-guard.py"],
+                    {"toolCall": {"name": "read_file", "args": {"Path": target}}, "cwd": str(ws)},
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.get("decision"), "deny", target)
+            for target in allowed_targets:
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/safety-guard.py"],
+                    {"toolCall": {"name": "read_file", "args": {"Path": target}}, "cwd": str(ws)},
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual((rc, out), (0, {}), target)
+
+            for tool, args in (
+                ("view_file", {"TargetFile": ".env"}),
+                ("view_file_outline", {"file_path": "id_rsa"}),
+                ("read_file_content", {"path": "server.pem"}),
+            ):
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/safety-guard.py"],
+                    {"toolCall": {"name": tool, "args": args}, "cwd": str(ws)},
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                self.assertEqual(out.get("decision"), "deny", tool)
+
+            # hooks.json wires read tools into PreToolUse only (no PostToolUse redaction).
+            hooks_cfg = json.loads((RESEARCH_CORE / "hooks.json").read_text(encoding="utf-8"))
+            safety = hooks_cfg["safety-guard"]
+            self.assertEqual(list(safety.keys()), ["PreToolUse"])
+            matcher = safety["PreToolUse"][0]["matcher"]
+            for tool in ("read_file", "view_file", "view_file_outline", "read_file_content"):
+                self.assertIn(tool, matcher)
 
 
 class PipelineGuardAndCoverageTests(unittest.TestCase):
@@ -383,6 +559,46 @@ class PipelineGuardAndCoverageTests(unittest.TestCase):
             p_child = subprocess.run(["bash", str(cov)], cwd=str(child_ws), capture_output=True, text=True, check=False)
             self.assertEqual(p_child.returncode, 0, p_child.stdout + p_child.stderr)
 
+    def test_pipeline_coverage_crlf_whitespace_and_cd_failure(self) -> None:
+        cov = RESEARCH_CORE / "hooks" / "pipeline-coverage.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            (ws / "Pipeline").mkdir(parents=True)
+            (ws / "numerics").mkdir()
+            (ws / "numerics" / "engine.py").write_text("x = 1\n", encoding="utf-8")
+            (ws / "Pipeline" / "engine.md").write_text("# engine\n", encoding="utf-8")
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "pipeline-map.tsv").write_text(
+                "# comment\r\n  numerics/engine.py \t Pipeline/engine.md  \r\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                ["bash", str(cov)], cwd=str(ws), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("all mapped main codes have a pipeline", proc.stdout)
+            self.assertNotIn("MISSING", proc.stdout)
+            self.assertNotIn("(unmapped)", proc.stdout)
+
+            # CRLF-only map is treated as empty when no pipeline docs exist.
+            empty_ws = Path(tmp) / "empty_ws"
+            empty_ws.mkdir()
+            (empty_ws / ".agents").mkdir()
+            (empty_ws / ".agents" / "pipeline-map.tsv").write_bytes(b"\r\n  \r\n# comment\r\n")
+            p_empty = subprocess.run(
+                ["bash", str(cov)], cwd=str(empty_ws), capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_empty.returncode, 0, p_empty.stdout + p_empty.stderr)
+            self.assertIn("No pipeline docs yet", p_empty.stdout)
+
+            # Unreachable PIPELINE_ROOT must fail clearly instead of scanning cwd.
+            env = dict(os.environ, PIPELINE_ROOT=str(ws / "missing-root"))
+            p_root = subprocess.run(
+                ["bash", str(cov)], cwd=str(ws), env=env, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(p_root.returncode, 2)
+            self.assertIn("cannot cd to PIPELINE_ROOT", p_root.stderr)
+
 
 class ContextCheckpointTests(unittest.TestCase):
     """Verify debounced PreInvocation checkpoint reminders."""
@@ -426,6 +642,272 @@ class ContextCheckpointTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             self.assertIn("session-checkpoint", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+
+class StateSecurityTests(unittest.TestCase):
+    """Verify secure runtime state handling for checkpoint and pipeline hooks."""
+
+    def _load_hook_state(self) -> Any:
+        path = RESEARCH_CORE / "hooks" / "hook_state.py"
+        spec = importlib.util.spec_from_file_location("hook_state_under_test", path)
+        if spec is None or spec.loader is None:
+            self.fail("cannot load hook_state.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def _state_digest(self, workspace: str, conv_id: str) -> str:
+        return hashlib.sha256(f"{workspace}\0{conv_id}".encode("utf-8")).hexdigest()[:16]
+
+    def test_hook_state_helpers_security(self) -> None:
+        hook_state = self._load_hook_state()
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fresh = base / "state_dir"
+            hook_state.prepare_dir(fresh)
+            self.assertTrue(fresh.is_dir())
+            self.assertEqual(fresh.stat().st_mode & 0o777, 0o700)
+
+            link_dir = base / "link_dir"
+            link_dir.symlink_to(fresh, target_is_directory=True)
+            with self.assertRaises(OSError):
+                hook_state.prepare_dir(link_dir)
+
+            target = base / "target.json"
+            target.write_text('{"a": 1}\n', encoding="utf-8")
+            link_file = base / "linked.json"
+            link_file.symlink_to(target)
+            self.assertEqual(hook_state.read_json_state(link_file), {})
+            with self.assertRaises(OSError):
+                hook_state.atomic_write_json(link_file, {"b": 2})
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"a": 1}\n')
+            self.assertIsNone(hook_state.consume_json_file(link_file))
+            self.assertTrue(target.exists())
+
+            state = fresh / "state.json"
+            hook_state.atomic_write_json(state, {"x": 1})
+            self.assertEqual(hook_state.read_json_state(state), {"x": 1})
+            self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sorted(p.name for p in fresh.iterdir()), ["state.json"])
+
+            other = fresh / "other.json"
+            hook_state.atomic_write_json(other, {"y": 2})
+            self.assertEqual(hook_state.consume_json_file(other), {"y": 2})
+            self.assertFalse(other.exists())
+            leftovers = [p.name for p in fresh.iterdir() if ".tmp" in p.name or ".consume." in p.name]
+            self.assertEqual(leftovers, [])
+            self.assertIsNone(hook_state.consume_json_file(fresh / "missing.json"))
+
+            d1 = hook_state.state_digest("ws/a", "c1")
+            d2 = hook_state.state_digest("ws/b", "c1")
+            self.assertEqual(d1, hook_state.state_digest("ws/a", "c1"))
+            self.assertNotEqual(d1, d2)
+            self.assertEqual(len(d1), 16)
+
+            xdg = base / "xdg"
+            xdg.mkdir()
+            fallback = base / "fallback"
+            fallback.mkdir()
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(xdg)}), mock.patch.object(
+                hook_state.tempfile, "gettempdir", return_value=str(fallback)
+            ):
+                rt = hook_state.runtime_dir()
+                expected_rt = xdg / f"afr-research-core-{os.getuid()}"
+                self.assertEqual(rt, expected_rt)
+                self.assertTrue(expected_rt.is_dir())
+                self.assertEqual(expected_rt.stat().st_mode & 0o777, 0o700)
+
+            # A symlinked runtime candidate is refused and the fallback base is used.
+            xdg2 = base / "xdg2"
+            xdg2.mkdir()
+            sink = base / "sink"
+            sink.mkdir()
+            symlink_name = f"afr-research-core-{os.getuid()}"
+            (xdg2 / symlink_name).symlink_to(sink, target_is_directory=True)
+            with mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(xdg2)}), mock.patch.object(
+                hook_state.tempfile, "gettempdir", return_value=str(fallback)
+            ):
+                rt2 = hook_state.runtime_dir()
+                self.assertEqual(rt2, fallback / symlink_name)
+                self.assertEqual(rt2.stat().st_mode & 0o777, 0o700)
+                self.assertFalse((sink / symlink_name).exists())
+
+    def test_checkpoint_runtime_state_and_symlink_refusal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            xdg = base / "xdg"
+            xdg.mkdir()
+            ws_a = base / "ws_a"
+            ws_b = base / "ws_b"
+            ws_a.mkdir()
+            ws_b.mkdir()
+            env = {"XDG_RUNTIME_DIR": str(xdg), "AGY_CHECKPOINT_STEPS": "10"}
+            runtime_dir = xdg / f"afr-research-core-{os.getuid()}"
+            ws_a_resolved = str(ws_a.resolve())
+            ws_b_resolved = str(ws_b.resolve())
+
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/context-checkpoint.py"],
+                {"conversationId": "c1", "initialNumSteps": 10, "cwd": str(ws_a)},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("session-checkpoint", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertTrue(runtime_dir.is_dir())
+            self.assertEqual(runtime_dir.stat().st_mode & 0o777, 0o700)
+            state_files = list(runtime_dir.glob("checkpoint_state_*.json"))
+            self.assertEqual(len(state_files), 1)
+            state_data = json.loads(state_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(state_data, {f"{ws_a_resolved}::c1": 1})
+
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/context-checkpoint.py"],
+                {"conversationId": "c1", "initialNumSteps": 10, "cwd": str(ws_a)},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+
+            # Same conversation id in another workspace is tracked independently.
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/context-checkpoint.py"],
+                {"conversationId": "c1", "initialNumSteps": 10, "cwd": str(ws_b)},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("session-checkpoint", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+            ws_b_state = runtime_dir / f"checkpoint_state_{self._state_digest(ws_b_resolved, 'c1')}.json"
+            self.assertEqual(
+                json.loads(ws_b_state.read_text(encoding="utf-8")),
+                {f"{ws_b_resolved}::c1": 1},
+            )
+            state_data = json.loads(state_files[0].read_text(encoding="utf-8"))
+            self.assertEqual(state_data, {f"{ws_a_resolved}::c1": 1})
+            self.assertEqual(len(list(runtime_dir.glob("checkpoint_state_*.json"))), 2)
+
+            # Symlinked state file is neither read nor overwritten.
+            target = base / "checkpoint_target.json"
+            target.write_text(json.dumps({f"{ws_a_resolved}::c2": 99}) + "\n", encoding="utf-8")
+            digest = self._state_digest(ws_a_resolved, "c2")
+            link_path = runtime_dir / f"checkpoint_state_{digest}.json"
+            link_path.symlink_to(target)
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/context-checkpoint.py"],
+                {"conversationId": "c2", "initialNumSteps": 10, "cwd": str(ws_a)},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            self.assertEqual(
+                target.read_text(encoding="utf-8"),
+                json.dumps({f"{ws_a_resolved}::c2": 99}) + "\n",
+            )
+            leftover_tmp = [p.name for p in runtime_dir.iterdir() if ".tmp" in p.name]
+            self.assertEqual(leftover_tmp, [])
+
+    def test_pipeline_nudge_runtime_consume_and_code_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            xdg = base / "xdg"
+            xdg.mkdir()
+            env = {"XDG_RUNTIME_DIR": str(xdg)}
+            runtime_dir = xdg / f"afr-research-core-{os.getuid()}"
+            ws = base / "ws"
+            (ws / "Pipeline").mkdir(parents=True)
+            (ws / "numerics").mkdir()
+            (ws / "Pipeline" / "engine.md").write_text("# engine\n", encoding="utf-8")
+            ws_resolved = str(ws.resolve())
+
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--record"],
+                {
+                    "toolCall": {"name": "edit_file", "args": {"Path": "numerics/calc.py"}},
+                    "cwd": str(ws),
+                    "conversationId": "p1",
+                },
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            digest = self._state_digest(ws_resolved, "p1")
+            nudge_path = runtime_dir / f"pipeline_nudge_{digest}.json"
+            self.assertTrue(nudge_path.is_file())
+            self.assertIn("/check-pipeline", nudge_path.read_text(encoding="utf-8"))
+
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--consume"],
+                {"cwd": str(ws), "conversationId": "p1"},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("/check-pipeline", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertFalse(nudge_path.exists())
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--consume"],
+                {"cwd": str(ws), "conversationId": "p1"},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+
+            # Symlinked nudge file is refused for both record and consume.
+            target = base / "nudge_target.json"
+            target.write_text('{"nudge": "PWNED"}\n', encoding="utf-8")
+            digest_p2 = self._state_digest(ws_resolved, "p2")
+            link_path = runtime_dir / f"pipeline_nudge_{digest_p2}.json"
+            link_path.symlink_to(target)
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--record"],
+                {
+                    "toolCall": {"name": "edit_file", "args": {"Path": "numerics/calc.py"}},
+                    "cwd": str(ws),
+                    "conversationId": "p2",
+                },
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--consume"],
+                {"cwd": str(ws), "conversationId": "p2"},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"nudge": "PWNED"}\n')
+
+            # .agents/pipeline-dirs.txt with ./.github/ must keep the leading dot.
+            ws2 = base / "gh_ws"
+            (ws2 / "Pipeline").mkdir(parents=True)
+            (ws2 / ".agents").mkdir()
+            (ws2 / "Pipeline" / "engine.md").write_text("# engine\n", encoding="utf-8")
+            (ws2 / ".agents" / "pipeline-dirs.txt").write_text(
+                "./.github/\n./numerics/\n", encoding="utf-8"
+            )
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--record"],
+                {
+                    "toolCall": {"name": "edit_file", "args": {"Path": ".github/workflows/ci.yml"}},
+                    "cwd": str(ws2),
+                    "conversationId": "g1",
+                },
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual((rc, out), (0, {}))
+            rc, out, _ = run_hook(
+                ["python3", "./hooks/pipeline-guard.py", "--consume"],
+                {"cwd": str(ws2), "conversationId": "g1"},
+                cwd=RESEARCH_CORE,
+                env=env,
+            )
+            self.assertEqual(rc, 0)
+            self.assertIn("/check-pipeline", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+            leftover_tmp = [p.name for p in runtime_dir.iterdir() if ".tmp" in p.name]
+            self.assertEqual(leftover_tmp, [])
 
 
 class PromiseCheckerTests(unittest.TestCase):
@@ -535,6 +1017,83 @@ class PromiseCheckerTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(out.get("decision"), "continue", ro_cmd)
 
+    def test_promise_checker_per_response_writes_and_noted_that(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp) / "ws"
+            ws.mkdir()
+            tr = Path(tmp) / "transcript.jsonl"
+
+            def run_stop(rows: list[dict[str, Any]]) -> dict[str, Any]:
+                self._write_transcript(tr, rows)
+                rc, out, _ = run_hook(
+                    ["python3", "./hooks/promise-checker.py"],
+                    {
+                        "cwd": str(ws),
+                        "transcriptPath": str(tr),
+                        "terminationReason": "NO_TOOL_CALL",
+                        "continuationActive": False,
+                    },
+                    cwd=RESEARCH_CORE,
+                )
+                self.assertEqual(rc, 0)
+                return out
+
+            # Third-person "noted that" is not a personal persistence promise.
+            out = run_stop(
+                [
+                    {"type": "USER_INPUT", "content": "Summarize the paper."},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "The paper noted that X holds under mild assumptions.",
+                    },
+                ]
+            )
+            self.assertEqual(out, {})
+
+            for text in ("I noted that X holds.", "We have noted that X holds."):
+                out = run_stop(
+                    [
+                        {"type": "USER_INPUT", "content": "Remember the caveat."},
+                        {"type": "PLANNER_RESPONSE", "content": text},
+                    ]
+                )
+                self.assertEqual(out.get("decision"), "continue", text)
+
+            # An early write does not cover a later response that promises without writing.
+            out = run_stop(
+                [
+                    {"type": "USER_INPUT", "content": "Update the notes and log the caveat."},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "I've updated the changelog.",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "BUGS.md"}}],
+                    },
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "I'll note the open question in BUGS.md.",
+                    },
+                ]
+            )
+            self.assertEqual(out.get("decision"), "continue")
+            self.assertIn("I'll note", out.get("reason", ""))
+
+            # A promise followed by a later write in the same turn is satisfied.
+            out = run_stop(
+                [
+                    {"type": "USER_INPUT", "content": "Log the caveat."},
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "I'll note that in BUGS.md.",
+                    },
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "Done.",
+                        "tool_calls": [{"name": "edit_file", "args": {"Path": "BUGS.md"}}],
+                    },
+                ]
+            )
+            self.assertEqual(out, {})
+
     def test_promise_checker_handoff_lint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
@@ -570,8 +1129,11 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                     "y",  # git init
                 ]
             ) + "\n"
+            tmp_home = Path(tmp) / "home"
+            tmp_home.mkdir()
             env = os.environ.copy()
             env["BOOTSTRAP_STDIN"] = "1"
+            env["HOME"] = str(tmp_home)
             proc = subprocess.run(
                 ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
                 input=answers,
@@ -593,14 +1155,15 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                 "next-session-prompts.md",
                 "BUGS.md",
                 ".gitignore",
-                ".agents/plugins.json",
                 ".agents/protected-paths.txt",
+                "numerics/README.md",
                 "Pipeline/README.md",
                 "audits/README.md",
                 "handoff/hx.sh",
                 "scripts/disk-sweep.sh",
             ):
                 self.assertTrue((proj / rel).exists(), f"Missing scaffolded file: {rel}")
+            self.assertFalse((proj / ".agents" / "plugins.json").exists())
 
             self.assertFalse((proj / "CLAUDE.md").exists())
             self.assertFalse((proj / ".claude").exists())
@@ -608,7 +1171,9 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertIn(r"Dr. O'Connor \& M. D'Souza", (proj / "workbook.tex").read_text(encoding="utf-8"))
             self.assertIn(r"\textbackslash{}alpha", (proj / "bigPicture.tex").read_text(encoding="utf-8"))
             self.assertIn("Dr. O'Connor & M. D'Souza", (proj / "BUGS.md").read_text(encoding="utf-8"))
-            plugins_cfg = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+            plugins_cfg = json.loads(
+                (tmp_home / ".gemini" / "config" / "plugins.json").read_text(encoding="utf-8")
+            )
             self.assertEqual(plugins_cfg["entries"][0]["include_only"], ["research-core", "research-experiments"])
 
             # strategy-map.md must satisfy doc_lint.sh [10] out of the box.
@@ -772,9 +1337,12 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "minimal"
             proj.mkdir()
+            tmp_home = Path(tmp) / "home"
+            tmp_home.mkdir()
             answers = "\n".join(["Pure Math", "Alice", "n", "n", "n", "n", "n"]) + "\n"
             env = os.environ.copy()
             env["BOOTSTRAP_STDIN"] = "1"
+            env["HOME"] = str(tmp_home)
             proc = subprocess.run(
                 ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
                 input=answers,
@@ -806,15 +1374,22 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(p_doc.returncode, 0, p_doc.stdout + p_doc.stderr)
             self.assertNotIn("NOT FOUND", p_doc.stdout)
-            plugins_min = json.loads((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+            plugins_min = json.loads(
+                (tmp_home / ".gemini" / "config" / "plugins.json").read_text(encoding="utf-8")
+            )
             self.assertEqual(plugins_min["entries"][0]["include_only"], ["research-core"])
+            self.assertFalse((proj / ".agents" / "plugins.json").exists())
 
             # --help and unknown CLI flags must not write any files.
             empty_tmp = Path(tmp) / "flags_check"
             empty_tmp.mkdir()
+            flags_home = Path(tmp) / "flags_home"
+            flags_home.mkdir()
+            flags_env = dict(env, HOME=str(flags_home))
             p_help = subprocess.run(
                 ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--help"],
                 cwd=str(empty_tmp),
+                env=flags_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -822,10 +1397,12 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertEqual(p_help.returncode, 0)
             self.assertIn("--with-lit", p_help.stdout)
             self.assertEqual(list(empty_tmp.iterdir()), [])
+            self.assertEqual(list(flags_home.iterdir()), [])
 
             p_bad_flag = subprocess.run(
                 ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--bogus"],
                 cwd=str(empty_tmp),
+                env=flags_env,
                 capture_output=True,
                 text=True,
                 check=False,
@@ -854,7 +1431,9 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(p_lit.returncode, 0, p_lit.stderr + p_lit.stdout)
-                cfg = json.loads((pdir / ".agents" / "plugins.json").read_text(encoding="utf-8"))
+                cfg = json.loads(
+                    (tmp_home / ".gemini" / "config" / "plugins.json").read_text(encoding="utf-8")
+                )
                 self.assertEqual(cfg["entries"][0]["include_only"], expected_packs)
 
             # Local idempotent re-run prints real local doctor.py path in --enable-pack tip.
@@ -871,6 +1450,140 @@ class BootstrapAndIntegrationTests(unittest.TestCase):
             self.assertEqual(p_rerun.returncode, 0, p_rerun.stderr + p_rerun.stdout)
             self.assertIn(str(RESEARCH_CORE / "scripts" / "doctor.py"), p_rerun.stdout)
             self.assertNotIn("/path/to/antigravity-for-researchers", p_rerun.stdout)
+
+    def test_bootstrap_global_merge_vendor_and_temp_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg_path = home / ".gemini" / "config" / "plugins.json"
+            cfg_path.parent.mkdir(parents=True)
+            existing = {
+                "theme": "dark",
+                "entries": [
+                    {"path": "/opt/other-plugins", "include_only": ["other-pack"]},
+                    {
+                        "path": str(REPO_ROOT / "plugins"),
+                        "include_only": ["research-core"],
+                        "note": "keep",
+                    },
+                ],
+            }
+            cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+            cfg_path.chmod(0o640)
+            proj = root / "proj"
+            proj.mkdir()
+            tmpdir = root / "tmp"
+            tmpdir.mkdir()
+            answers = "\n".join(["Merge Test", "Alice", "y", "n", "n", "n", "n"]) + "\n"
+            env = os.environ.copy()
+            env.update({"BOOTSTRAP_STDIN": "1", "HOME": str(home), "TMPDIR": str(tmpdir)})
+            proc = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--with-lit"],
+                input=answers,
+                text=True,
+                cwd=str(proj),
+                env=env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            merged = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(merged["theme"], "dark")
+            self.assertEqual(len(merged["entries"]), 2)
+            self.assertEqual(
+                merged["entries"][0],
+                {"path": "/opt/other-plugins", "include_only": ["other-pack"]},
+            )
+            self.assertEqual(merged["entries"][1]["path"], str(REPO_ROOT / "plugins"))
+            self.assertEqual(
+                merged["entries"][1]["include_only"],
+                ["research-core", "research-experiments", "research-lit"],
+            )
+            self.assertEqual(merged["entries"][1]["note"], "keep")
+            self.assertEqual(cfg_path.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(sorted(p.name for p in cfg_path.parent.iterdir()), ["plugins.json"])
+            self.assertEqual(list(tmpdir.iterdir()), [])
+            self.assertEqual(
+                (proj / "numerics" / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / "starter" / "numerics" / "README.md").read_text(encoding="utf-8"),
+            )
+            self.assertFalse((proj / ".agents" / "plugins.json").exists())
+
+            # Invalid existing global config is left untouched (no partial mutation).
+            bad_home = root / "bad_home"
+            bad_cfg = bad_home / ".gemini" / "config" / "plugins.json"
+            bad_cfg.parent.mkdir(parents=True)
+            bad_cfg.write_text("{not json\n", encoding="utf-8")
+            bad_proj = root / "bad_proj"
+            bad_proj.mkdir()
+            bad_env = dict(env, HOME=str(bad_home))
+            p_bad = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh")],
+                input=answers,
+                text=True,
+                cwd=str(bad_proj),
+                env=bad_env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertNotEqual(p_bad.returncode, 0)
+            self.assertEqual(bad_cfg.read_text(encoding="utf-8"), "{not json\n")
+            self.assertEqual(sorted(p.name for p in bad_cfg.parent.iterdir()), ["plugins.json"])
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
+            # --vendor copies selected packs and writes a workspace-relative config.
+            v_home = root / "vendor_home"
+            v_home.mkdir()
+            v_proj = root / "vendor_proj"
+            v_proj.mkdir()
+            v_env = dict(env, HOME=str(v_home))
+            p_vendor = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--vendor", "--with-lit"],
+                input=answers,
+                text=True,
+                cwd=str(v_proj),
+                env=v_env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(p_vendor.returncode, 0, p_vendor.stderr + p_vendor.stdout)
+            vendor_cfg_path = v_proj / ".agents" / "plugins.json"
+            self.assertEqual(
+                json.loads(vendor_cfg_path.read_text(encoding="utf-8")),
+                {
+                    "entries": [
+                        {
+                            "path": ".agents/plugins",
+                            "include_only": ["research-core", "research-experiments", "research-lit"],
+                        }
+                    ]
+                },
+            )
+            for pack in ("research-core", "research-experiments", "research-lit"):
+                self.assertTrue((v_proj / ".agents" / "plugins" / pack / "plugin.json").is_file(), pack)
+            self.assertFalse((v_home / ".gemini").exists())
+
+            # Re-running --vendor skips existing copies and config.
+            sentinel = v_proj / ".agents" / "plugins" / "research-core" / "plugin.json"
+            sentinel.write_text("SENTINEL\n", encoding="utf-8")
+            vendor_cfg_before = vendor_cfg_path.read_text(encoding="utf-8")
+            p_vendor2 = subprocess.run(
+                ["sh", str(REPO_ROOT / "scripts" / "bootstrap.sh"), "--vendor", "--with-lit"],
+                input=answers,
+                text=True,
+                cwd=str(v_proj),
+                env=v_env,
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertEqual(p_vendor2.returncode, 0, p_vendor2.stderr + p_vendor2.stdout)
+            self.assertIn("skip", p_vendor2.stdout)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "SENTINEL\n")
+            self.assertEqual(vendor_cfg_path.read_text(encoding="utf-8"), vendor_cfg_before)
 
     def test_git_push_both_idempotent_and_multi_commit(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1109,28 +1822,18 @@ class WorkflowScriptsTests(unittest.TestCase):
                 "args": {
                     "claim": "Claim | a\nb",
                     "artifacts": ["numerics/check.py"],
-                    "report_path": "~/claim-tilde.md",
+                    "report_path": "audits/claim-tilde.md",
                 },
                 "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
                 "phase": lambda name: logs.append(f"PHASE:{name}"),
                 "agent": bogus_agent,
                 "parallel": fake_parallel,
             }
-            home_dir = ws / "fake_home"
-            home_dir.mkdir()
-            old_home = os.environ.get("HOME")
-            os.environ["HOME"] = str(home_dir)
-            try:
-                self._run_top_level_await(script_file, ns_inline)
-            finally:
-                if old_home is None:
-                    os.environ.pop("HOME", None)
-                else:
-                    os.environ["HOME"] = old_home
+            self._run_top_level_await(script_file, ns_inline)
             res_inline = ns_inline["result"]
             self.assertEqual(res_inline["overall_verdict"], "UNVERIFIABLE")
             self.assertIsNone(res_inline["gate_audit_exit"])
-            inline_md = (home_dir / "claim-tilde.md").read_text(encoding="utf-8")
+            inline_md = (ws / "audits" / "claim-tilde.md").read_text(encoding="utf-8")
             self.assertIn(r"line1 line2 \| pipe", inline_md)
             self.assertIn("`UNVERIFIABLE`", inline_md)
             self.assertNotIn("``", inline_md)
@@ -1257,6 +1960,162 @@ class WorkflowScriptsTests(unittest.TestCase):
                 self._run_top_level_await(script_file, ns_empty)
             self.assertFalse(called_on_empty)
 
+    def test_report_path_hardening_and_exclusive_create(self) -> None:
+        claim_script = RESEARCH_CORE / "workflows" / "audit_claim.py"
+        doc_script = RESEARCH_CORE / "workflows" / "audit_doc.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "ws"
+            (ws / "audits").mkdir(parents=True)
+            (ws / ".agents").mkdir()
+            (ws / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            (ws / "workbook.tex").write_text("WORKBOOK SENTINEL\n", encoding="utf-8")
+            (ws / "notes.md").write_text("# Notes\n\nClaim here.\n", encoding="utf-8")
+            (ws / ".agents" / "plugins.json").write_text('{"entries": []}\n', encoding="utf-8")
+            (ws / "audits" / "existing.md").write_text("EXISTING REPORT\n", encoding="utf-8")
+            (ws / "audits" / "artifact.py").write_text("print('x')\n", encoding="utf-8")
+            outside = root / "outside"
+            outside.mkdir()
+            workbook_before = (ws / "workbook.tex").read_text(encoding="utf-8")
+            plugins_before = (ws / ".agents" / "plugins.json").read_text(encoding="utf-8")
+            existing_before = (ws / "audits" / "existing.md").read_text(encoding="utf-8")
+
+            def claim_ns(report_path: str) -> dict[str, Any]:
+                return {
+                    "WORKSPACES": (str(ws),),
+                    "args": {
+                        "claim": "Claim",
+                        "artifacts": ["audits/artifact.py"],
+                        "report_path": report_path,
+                    },
+                }
+
+            def doc_ns(report_path: str) -> dict[str, Any]:
+                return {
+                    "WORKSPACES": (str(ws),),
+                    "args": {
+                        "doc_path": "notes.md",
+                        "claims": [
+                            {"id": "C1", "where": "L3", "claim": "Claim here.", "evidence": []}
+                        ],
+                        "report_path": report_path,
+                    },
+                }
+
+            for bad in (
+                "workbook.tex",
+                ".agents/plugins.json",
+                "../outside/report.md",
+                str(outside / "report.md"),
+                "audits/../workbook.tex",
+                "audits",
+            ):
+                ns_bad_claim = claim_ns(bad)
+                with self.assertRaises(ValueError, msg=bad) as claim_ctx:
+                    self._run_top_level_await(claim_script, ns_bad_claim)
+                self.assertIn("report_path must be inside", str(claim_ctx.exception), bad)
+
+            ns_existing = claim_ns("audits/existing.md")
+            with self.assertRaises(ValueError) as existing_ctx:
+                self._run_top_level_await(claim_script, ns_existing)
+            self.assertIn("already exists; refusing to overwrite", str(existing_ctx.exception))
+            self.assertEqual((ws / "audits" / "existing.md").read_text(encoding="utf-8"), existing_before)
+
+            ns_protected = claim_ns("audits/artifact.py")
+            with self.assertRaises(ValueError) as protected_ctx:
+                self._run_top_level_await(claim_script, ns_protected)
+            self.assertIn("must not overwrite input artifact", str(protected_ctx.exception))
+            self.assertEqual((ws / "audits" / "artifact.py").read_text(encoding="utf-8"), "print('x')\n")
+
+            sym_report = ws / "audits" / "inside_link.md"
+            sym_report.symlink_to(ws / "audits" / "existing.md")
+            ns_sym = claim_ns("audits/inside_link.md")
+            with self.assertRaises(ValueError) as sym_ctx:
+                self._run_top_level_await(claim_script, ns_sym)
+            self.assertIn("must not be a symlink", str(sym_ctx.exception))
+
+            # Symlinked audits directory is rejected for both workflows.
+            outside_audits = root / "outside_audits"
+            outside_audits.mkdir()
+            ws2 = root / "ws2"
+            ws2.mkdir()
+            (ws2 / ".agents").mkdir()
+            (ws2 / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            (ws2 / "notes.md").write_text("# Notes\n\nClaim here.\n", encoding="utf-8")
+            (ws2 / "audits").symlink_to(outside_audits, target_is_directory=True)
+            ns_sym_claim = {
+                "WORKSPACES": (str(ws2),),
+                "args": {
+                    "claim": "Claim",
+                    "artifacts": ["numerics/check.py"],
+                    "report_path": "audits/report.md",
+                },
+            }
+            with self.assertRaises(ValueError) as sym_audits_ctx:
+                self._run_top_level_await(claim_script, ns_sym_claim)
+            self.assertIn("audits directory must not be a symlink", str(sym_audits_ctx.exception))
+            ns_sym_doc = {
+                "WORKSPACES": (str(ws2),),
+                "args": {"doc_path": "notes.md", "report_path": "audits/report.md"},
+            }
+            with self.assertRaises(ValueError) as sym_doc_audits_ctx:
+                self._run_top_level_await(doc_script, ns_sym_doc)
+            self.assertIn("audits directory must not be a symlink", str(sym_doc_audits_ctx.exception))
+
+            # audit_doc report path guards.
+            for bad in ("notes.md", "AGENTS.md", "../outside/doc.md", str(outside / "doc.md")):
+                ns_bad_doc = doc_ns(bad)
+                with self.assertRaises(ValueError, msg=bad) as doc_ctx:
+                    self._run_top_level_await(doc_script, ns_bad_doc)
+                self.assertIn("report_path must be inside", str(doc_ctx.exception), bad)
+            ns_doc_existing = doc_ns("audits/existing.md")
+            with self.assertRaises(ValueError) as doc_existing_ctx:
+                self._run_top_level_await(doc_script, ns_doc_existing)
+            self.assertIn("already exists; refusing to overwrite", str(doc_existing_ctx.exception))
+            self.assertEqual((ws / "audits" / "existing.md").read_text(encoding="utf-8"), existing_before)
+
+            # Exclusive creation helper refuses existing files and symlinks.
+            ns_helpers = claim_ns("workbook.tex")
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(claim_script, ns_helpers)
+            write_claim = ns_helpers["_write_report_exclusive"]
+            new_report = ws / "audits" / "new.md"
+            write_claim(new_report, "hello\n")
+            self.assertEqual(new_report.read_text(encoding="utf-8"), "hello\n")
+            with self.assertRaises(OSError):
+                write_claim(new_report, "clobber\n")
+            self.assertEqual(new_report.read_text(encoding="utf-8"), "hello\n")
+            helper_link = ws / "audits" / "helper_link.md"
+            helper_link.symlink_to(ws / "audits" / "existing.md")
+            with self.assertRaises(OSError):
+                write_claim(helper_link, "clobber\n")
+            self.assertEqual((ws / "audits" / "existing.md").read_text(encoding="utf-8"), existing_before)
+
+            ns_doc_helpers = doc_ns("notes.md")
+            with self.assertRaises(ValueError):
+                self._run_top_level_await(doc_script, ns_doc_helpers)
+            write_doc = ns_doc_helpers["_write_report_exclusive"]
+            doc_new = ws / "audits" / "doc-new.md"
+            write_doc(doc_new, "doc\n")
+            self.assertEqual(doc_new.read_text(encoding="utf-8"), "doc\n")
+            with self.assertRaises(OSError):
+                write_doc(doc_new, "clobber\n")
+            self.assertEqual(doc_new.read_text(encoding="utf-8"), "doc\n")
+            doc_protected = ws / "audits" / "source-note.md"
+            doc_protected.write_text("source\n", encoding="utf-8")
+            resolve_doc = ns_doc_helpers["_resolve_report_path"]
+            with self.assertRaises(ValueError) as doc_prot_ctx:
+                resolve_doc(
+                    ws.resolve(),
+                    "audits/source-note.md",
+                    {(ws / "audits" / "source-note.md").resolve()},
+                )
+            self.assertIn("must not overwrite source or conventions", str(doc_prot_ctx.exception))
+            self.assertEqual(doc_protected.read_text(encoding="utf-8"), "source\n")
+
+            self.assertEqual((ws / "workbook.tex").read_text(encoding="utf-8"), workbook_before)
+            self.assertEqual((ws / ".agents" / "plugins.json").read_text(encoding="utf-8"), plugins_before)
+
 
 class DoctorTests(unittest.TestCase):
     """Verify doctor.py catches broken workspaces and passes clean ones."""
@@ -1266,6 +2125,24 @@ class DoctorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             proj = Path(tmp) / "proj"
             proj.mkdir()
+            tmp_home = Path(tmp) / "home"
+            tmp_home.mkdir()
+            old_home = os.environ.get("HOME")
+            os.environ["HOME"] = str(tmp_home)
+
+            def restore_home() -> None:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+
+            def copy_plugins_for(ws: Path, names: tuple[str, ...]) -> Path:
+                root = ws / "plugins"
+                for name in names:
+                    shutil.copytree(REPO_ROOT / "plugins" / name, root / name)
+                return root
+
+            self.addCleanup(restore_home)
             answers = "\n".join(["Wave Test", "Bob", "y", "n", "n", "y", "y"]) + "\n"
             env = os.environ.copy()
             env["BOOTSTRAP_STDIN"] = "1"
@@ -1327,7 +2204,8 @@ class DoctorTests(unittest.TestCase):
             self.assertTrue(dis_rep["changed"])
             self.assertEqual(dis_rep["active_packs"], ["research-core", "research-experiments"])
 
-            plugins_snapshot = (proj / ".agents" / "plugins.json").read_text(encoding="utf-8")
+            global_cfg_path = tmp_home / ".gemini" / "config" / "plugins.json"
+            plugins_snapshot = global_cfg_path.read_text(encoding="utf-8")
             for bad_args, exp_rc in [
                 (["--disable-pack", "research-core", "--json"], 2),
                 (["--enable-pack", "research-lit", "--disable-pack", "research-lit", "--json"], 2),
@@ -1341,13 +2219,19 @@ class DoctorTests(unittest.TestCase):
                 )
                 self.assertEqual(p_bad_cli.returncode, exp_rc, bad_args)
                 self.assertFalse(json.loads(p_bad_cli.stdout)["ok"])
-                self.assertEqual((proj / ".agents" / "plugins.json").read_text(encoding="utf-8"), plugins_snapshot)
+                self.assertEqual(global_cfg_path.read_text(encoding="utf-8"), plugins_snapshot)
+
+            # Workspace-config tests run without a global config so active packs come from the workspace.
+            ws_home = Path(tmp) / "ws_home"
+            ws_home.mkdir()
+            os.environ["HOME"] = str(ws_home)
 
             # Disabling a pack when include_only is omitted converts to explicit include_only.
             omit_ws = Path(tmp) / "omit_ws"
             (omit_ws / ".agents").mkdir(parents=True)
+            copy_plugins_for(omit_ws, ("research-core", "research-experiments", "research-lit"))
             (omit_ws / ".agents" / "plugins.json").write_text(
-                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins")}]}), encoding="utf-8"
+                json.dumps({"entries": [{"path": "plugins"}]}), encoding="utf-8"
             )
             p_dis_omit = subprocess.run(
                 ["python3", str(doctor), str(omit_ws), "--disable-pack", "research-lit", "--json"],
@@ -1361,12 +2245,13 @@ class DoctorTests(unittest.TestCase):
             # Disabling a single-plugin entry sets enabled=False without disabling research-core.
             split_ws = Path(tmp) / "split_ws"
             (split_ws / ".agents").mkdir(parents=True)
+            copy_plugins_for(split_ws, ("research-core", "research-lit"))
             (split_ws / ".agents" / "plugins.json").write_text(
                 json.dumps(
                     {
                         "entries": [
-                            {"path": str(RESEARCH_CORE)},
-                            {"path": str(RESEARCH_LIT)},
+                            {"path": "plugins/research-core"},
+                            {"path": "plugins/research-lit"},
                         ]
                     }
                 ),
@@ -1462,6 +2347,9 @@ class DoctorTests(unittest.TestCase):
             # Missing .agents/plugins.json: --disable-pack fails without creating; --enable-pack creates valid file.
             fresh_ws = Path(tmp) / "fresh_ws"
             fresh_ws.mkdir()
+            fresh_home = Path(tmp) / "fresh_home"
+            fresh_home.mkdir()
+            os.environ["HOME"] = str(fresh_home)
             p_fresh_dis = subprocess.run(
                 ["python3", str(doctor), str(fresh_ws), "--disable-pack", "research-lit", "--json"],
                 capture_output=True,
@@ -1500,8 +2388,9 @@ class DoctorTests(unittest.TestCase):
             typo_ws = Path(tmp) / "typo_ws"
             (typo_ws / ".agents").mkdir(parents=True)
             (typo_ws / "AGENTS.md").write_text("# AGENTS\n## Files\n- AGENTS.md\n## Current status\nok\n", encoding="utf-8")
+            typo_plugins = copy_plugins_for(typo_ws, ("research-core", "research-experiments", "research-lit"))
             (typo_ws / ".agents" / "plugins.json").write_text(
-                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins"), "include_only": ["research-core", "research-typo"]}]}),
+                json.dumps({"entries": [{"path": str(typo_plugins), "include_only": ["research-core", "research-typo"]}]}),
                 encoding="utf-8",
             )
             p_typo = subprocess.run(["python3", str(doctor), str(typo_ws), "--json"], capture_output=True, text=True, check=False)
@@ -1513,9 +2402,10 @@ class DoctorTests(unittest.TestCase):
             # Symlinked .agents/plugins.json remains a symlink after --enable-pack.
             sym_ws = Path(tmp) / "sym_ws"
             (sym_ws / ".agents").mkdir(parents=True)
+            copy_plugins_for(sym_ws, ("research-core", "research-experiments", "research-lit"))
             real_cfg = Path(tmp) / "real_plugins.json"
             real_cfg.write_text(
-                json.dumps({"entries": [{"path": str(REPO_ROOT / "plugins"), "include_only": ["research-core"]}]}),
+                json.dumps({"entries": [{"path": str(sym_ws / "plugins"), "include_only": ["research-core"]}]}),
                 encoding="utf-8",
             )
             sym_cfg = sym_ws / ".agents" / "plugins.json"
@@ -1597,6 +2487,149 @@ class DoctorTests(unittest.TestCase):
             for fail_name in ("plugins.json", "AGENTS.md", "doc-lint", "pipeline-coverage", "handoff-lint"):
                 self.assertEqual(statuses[fail_name], "FAIL", fail_name)
 
+    def test_doctor_plugin_escape_global_and_prospective_validation(self) -> None:
+        doctor = RESEARCH_CORE / "scripts" / "doctor.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            empty_home = root / "empty_home"
+            empty_home.mkdir()
+
+            def make_plugins(plugins_root: Path) -> None:
+                for name in ("research-core", "research-experiments", "research-lit"):
+                    pack_dir = plugins_root / name
+                    pack_dir.mkdir(parents=True, exist_ok=True)
+                    (pack_dir / "plugin.json").write_text(json.dumps({"name": name}), encoding="utf-8")
+                (plugins_root / "research-core" / "hooks.json").write_text("{}\n", encoding="utf-8")
+
+            def run_doctor(ws: Path, home: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+                env = os.environ.copy()
+                env["HOME"] = str(home)
+                return subprocess.run(
+                    ["python3", str(doctor), str(ws), *extra],
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+
+            def plugins_check(proc: subprocess.CompletedProcess[str]) -> dict[str, Any]:
+                report = json.loads(proc.stdout)
+                return {c["name"]: c for c in report["checks"]}["plugins.json"]
+
+            # Workspace config entries escaping the workspace (absolute or ../) are FAIL.
+            escape_ws = root / "escape_ws"
+            (escape_ws / ".agents").mkdir(parents=True)
+            for raw_path in (str(REPO_ROOT / "plugins"), "../outside_plugins"):
+                (escape_ws / ".agents" / "plugins.json").write_text(
+                    json.dumps({"entries": [{"path": raw_path, "include_only": ["research-core"]}]}),
+                    encoding="utf-8",
+                )
+                p_esc = run_doctor(escape_ws, empty_home, "--json")
+                self.assertEqual(p_esc.returncode, 1)
+                check = plugins_check(p_esc)
+                self.assertEqual(check["status"], "FAIL", raw_path)
+                self.assertIn("entry path escapes workspace root", check["detail"])
+                self.assertIn("scripts/bootstrap.sh", check["fix"])
+                self.assertIn("scripts/bootstrap.sh --vendor", check["fix"])
+
+            # Global config is inspected when the workspace has no local plugins.json.
+            global_ws = root / "global_ws"
+            global_ws.mkdir()
+            global_home = root / "global_home"
+            global_cfg = global_home / ".gemini" / "config" / "plugins.json"
+            global_cfg.parent.mkdir(parents=True)
+            global_cfg.write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {
+                                "path": str(REPO_ROOT / "plugins"),
+                                "include_only": ["research-core", "research-lit"],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_global = run_doctor(global_ws, global_home, "--json")
+            global_check = plugins_check(p_global)
+            self.assertEqual(global_check["status"], "PASS", global_check)
+            self.assertIn("~/.gemini/config/plugins.json", global_check["detail"])
+            self.assertEqual(
+                json.loads(p_global.stdout)["active_packs"],
+                ["research-core", "research-lit"],
+            )
+
+            # Missing both configs reports the remediation options.
+            p_missing = run_doctor(global_ws, empty_home, "--json")
+            self.assertEqual(p_missing.returncode, 1)
+            missing_check = plugins_check(p_missing)
+            self.assertEqual(missing_check["status"], "FAIL")
+            self.assertEqual(missing_check["detail"], "missing .agents/plugins.json")
+            self.assertIn("scripts/bootstrap.sh", missing_check["fix"])
+            self.assertIn("scripts/bootstrap.sh --vendor", missing_check["fix"])
+
+            # A workspace-relative config inside the root passes.
+            local_ws = root / "local_ws"
+            (local_ws / ".agents").mkdir(parents=True)
+            make_plugins(local_ws / "plugins")
+            (local_ws / ".agents" / "plugins.json").write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {
+                                "path": "plugins",
+                                "include_only": ["research-core", "research-lit"],
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_local = run_doctor(local_ws, empty_home, "--json")
+            local_check = plugins_check(p_local)
+            self.assertEqual(local_check["status"], "PASS", local_check)
+            self.assertEqual(
+                json.loads(p_local.stdout)["active_packs"],
+                ["research-core", "research-lit"],
+            )
+
+            # Prospective validation runs before writing: no partial mutation on failure.
+            pro_ws = root / "prospective_ws"
+            (pro_ws / ".agents").mkdir(parents=True)
+            make_plugins(pro_ws / "plugins")
+            pro_cfg = pro_ws / ".agents" / "plugins.json"
+            pro_cfg.write_text(
+                json.dumps(
+                    {
+                        "entries": [
+                            {
+                                "path": "plugins",
+                                "include_only": ["research-core", "research-lit"],
+                            },
+                            {
+                                "path": "../escape_plugins",
+                                "include_only": ["research-core"],
+                            },
+                        ]
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            before = pro_cfg.read_bytes()
+            p_pro = run_doctor(pro_ws, empty_home, "--disable-pack", "research-lit", "--json")
+            self.assertEqual(p_pro.returncode, 1)
+            payload = json.loads(p_pro.stdout)
+            self.assertFalse(payload["ok"])
+            self.assertIn("escapes workspace root", payload["error"])
+            self.assertEqual(pro_cfg.read_bytes(), before)
+            self.assertEqual(
+                sorted(p.name for p in (pro_ws / ".agents").iterdir()),
+                ["plugins.json"],
+            )
+
 
 class ResearchExperimentsTests(unittest.TestCase):
     """Verify run_logged.py provenance tracking and check_figures.py."""
@@ -1661,7 +2694,7 @@ class ResearchExperimentsTests(unittest.TestCase):
                 text=True,
                 check=False,
             )
-            self.assertEqual(p_find_mod.returncode, 0, p_find_mod.stderr)
+            self.assertEqual(p_find_mod.returncode, 1, p_find_mod.stderr)
             self.assertEqual(json.loads(p_find_mod.stdout)["status"], "MODIFIED_SINCE_RUN")
 
             p_fail = subprocess.run(
@@ -1762,7 +2795,7 @@ class ResearchExperimentsTests(unittest.TestCase):
             self.assertTrue(dir_sym_row["outputs"][0]["is_dir"])
             self.assertEqual(dir_sym_row["outputs"][1]["path"], "sym_res.txt")
 
-            # --find on tracked directory returns DIR_EXISTS (not FILE_MISSING).
+            # --find on a hashed directory manifest returns MATCH (exit 0).
             p_find_dir = subprocess.run(
                 ["python3", str(run_logged), "--cwd", str(ws), "--find", "outdir", "--json"],
                 capture_output=True,
@@ -1771,7 +2804,7 @@ class ResearchExperimentsTests(unittest.TestCase):
             )
             self.assertEqual(p_find_dir.returncode, 0, p_find_dir.stderr)
             dir_res = json.loads(p_find_dir.stdout)
-            self.assertEqual(dir_res["status"], "DIR_EXISTS")
+            self.assertEqual(dir_res["status"], "MATCH")
             self.assertTrue(dir_res["exists"])
 
             # Exec format error (ENOEXEC) exits 126 cleanly and writes ledger row.
@@ -1848,6 +2881,7 @@ class ResearchExperimentsTests(unittest.TestCase):
     def test_check_figures_map_ledger_and_staleness(self) -> None:
         run_logged = RESEARCH_EXPERIMENTS / "scripts" / "run_logged.py"
         check_figs = RESEARCH_EXPERIMENTS / "scripts" / "check_figures.py"
+        import hashlib
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             (ws / "figures").mkdir()
@@ -2003,21 +3037,39 @@ class ResearchExperimentsTests(unittest.TestCase):
                     {
                         "exit_code": 0,
                         "command": ["python3", "-m", "pkg.mod"],
-                        "outputs": [{"path": "figures/fig_m.pdf", "sha256": None}],
+                        "outputs": [
+                            {
+                                "path": "figures/fig_m.pdf",
+                                "exists": True,
+                                "sha256": hashlib.sha256((ws / "figures" / "fig_m.pdf").read_bytes()).hexdigest(),
+                            }
+                        ],
                     }
                 ),
                 json.dumps(
                     {
                         "exit_code": 0,
                         "command": ["venv_bin/python3.12", "numerics/gen_a.py"],
-                        "outputs": [{"path": "figures/plot_a.pdf", "sha256": None}],
+                        "outputs": [
+                            {
+                                "path": "figures/plot_a.pdf",
+                                "exists": True,
+                                "sha256": hashlib.sha256((ws / "figures" / "plot_a.pdf").read_bytes()).hexdigest(),
+                            }
+                        ],
                     }
                 ),
                 json.dumps(
                     {
                         "exit_code": 0,
                         "command": ["python3", "-c", "pass", "data.csv"],
-                        "outputs": [{"path": "figures/unmapped.png", "sha256": None}],
+                        "outputs": [
+                            {
+                                "path": "figures/unmapped.png",
+                                "exists": True,
+                                "sha256": hashlib.sha256((ws / "figures" / "unmapped.png").read_bytes()).hexdigest(),
+                            }
+                        ],
                     }
                 ),
             ]
@@ -2086,13 +3138,14 @@ class ResearchExperimentsTests(unittest.TestCase):
             (ws / ".agents" / "figure-map.tsv").write_text(
                 "figures/fig_both.pdf\tnumerics/map_old.py\n", encoding="utf-8"
             )
-            import hashlib
             both_sha = hashlib.sha256(fig_both.read_bytes()).hexdigest()
+            sub_sha = hashlib.sha256(fig_sub.read_bytes()).hexdigest()
+            sh_sha = hashlib.sha256(fig_sh.read_bytes()).hexdigest()
             extra_ledger = [
-                json.dumps({"exit_code": 0, "command": ["python3", "-c", "pass"], "outputs": [{"path": "figures/sym_plot.pdf", "sha256": hashlib.sha256(b"%PDF-real\n").hexdigest()}]}),
-                json.dumps({"exit_code": 0, "command": ["env", "-C", "sub", "python3", "gen_sub.py"], "outputs": [{"path": "figures/fig_sub.pdf", "sha256": None}]}),
-                json.dumps({"exit_code": 0, "command": ["bash", "-e", "-o", "pipefail", "numerics/run.sh"], "outputs": [{"path": "figures/fig_sh.pdf", "sha256": None}]}),
-                json.dumps({"exit_code": 0, "command": ["python3", "-W", "ignore", "numerics/led_new.py"], "outputs": [{"path": "figures/fig_both.pdf", "sha256": both_sha}]}),
+                json.dumps({"exit_code": 0, "command": ["python3", "-c", "pass"], "outputs": [{"path": "figures/sym_plot.pdf", "exists": True, "sha256": hashlib.sha256(b"%PDF-real\n").hexdigest()}]}),
+                json.dumps({"exit_code": 0, "command": ["env", "-C", "sub", "python3", "gen_sub.py"], "outputs": [{"path": "figures/fig_sub.pdf", "exists": True, "sha256": sub_sha}]}),
+                json.dumps({"exit_code": 0, "command": ["bash", "-e", "-o", "pipefail", "numerics/run.sh"], "outputs": [{"path": "figures/fig_sh.pdf", "exists": True, "sha256": sh_sha}]}),
+                json.dumps({"exit_code": 0, "command": ["python3", "-W", "ignore", "numerics/led_new.py"], "outputs": [{"path": "figures/fig_both.pdf", "exists": True, "sha256": both_sha}]}),
             ]
             (ws / "runs" / "ledger.jsonl").write_text("\n".join(extra_ledger) + "\n", encoding="utf-8")
             tex.write_text(
@@ -2431,7 +3484,7 @@ class ResearchLitTests(unittest.TestCase):
                 "m_a2",
                 "m_cap",
                 "m_title",
-                "m_field",
+                "title",
                 "g_miss1",
                 "g_miss2",
                 "g_miss3",
@@ -2486,17 +3539,15 @@ class ResearchLitTests(unittest.TestCase):
                 if key == "key_pipe":
                     return {
                         "key": key,
-                        "metadata_status": None,
-                        "claim_support": "",
-                        "verified_source": "OpenAlex | arXiv",
+                        "claim_support": "UNVERIFIED",
+                        "evidence_source": "OpenAlex | arXiv",
                         "discrepancies": ["bad | cell\nline"],
                         "notes": "line1\nline2 | note",
                     }
                 return {
                     "key": key,
-                    "metadata_status": "VERIFIED",
                     "claim_support": "SUPPORTED",
-                    "verified_source": "arXiv + OpenAlex",
+                    "evidence_source": "arXiv + OpenAlex",
                     "discrepancies": [],
                     "notes": "Confirmed.",
                 }
@@ -2510,6 +3561,10 @@ class ResearchLitTests(unittest.TestCase):
                 "args": {
                     "project_dir": ".",
                     "report_path": "audits/citations.md",
+                    "verify_results": [
+                        {"key": "einstein1905", "status": "VERIFIED"},
+                        {"key": "key_pipe", "status": "VERIFIED"},
+                    ],
                 },
                 "log": lambda *a: logs.append(" ".join(str(x) for x in a)),
                 "phase": lambda name: logs.append(f"PHASE:{name}"),
@@ -2523,7 +3578,6 @@ class ResearchLitTests(unittest.TestCase):
             self.assertEqual(res["keys_audited"], 2)
             md = (ws / "audits" / "citations.md").read_text(encoding="utf-8")
             self.assertIn("`UNVERIFIED`", md)
-            self.assertIn("`NOT_CHECKED`", md)
             self.assertIn(r"OpenAlex \| arXiv", md)
             self.assertIn(r"line1 line2 \| note", md)
             self.assertNotIn("``", md)
@@ -2597,17 +3651,22 @@ class ResearchLitTests(unittest.TestCase):
 
             ns_sub = {
                 "WORKSPACES": (str(ws),),
-                "args": {"project_dir": "subproj", "report_path": "audits/sub.md"},
+                "args": {
+                    "project_dir": "subproj",
+                    "report_path": "audits/sub.md",
+                    "verify_results": [{"key": "k`1|bad", "status": "VERIFIED"}],
+                },
                 "log": lambda *a: None,
                 "phase": lambda name: None,
                 "agent": key_inject_agent,
                 "parallel": fake_parallel,
             }
             self._run_top_level_await(script_file, ns_sub)
-            sub_md = (subproj / "audits" / "sub.md").read_text(encoding="utf-8")
+            sub_md = (ws / "audits" / "sub.md").read_text(encoding="utf-8")
             self.assertNotIn("\n# INJECTED", sub_md)
-            self.assertIn("| ``k`1\\|x # INJECTED`` |", sub_md)
-            self.assertIn("### ``k`1|x # INJECTED`` discrepancies", sub_md)
+            self.assertNotIn("x # INJECTED", sub_md)
+            self.assertIn("| ``k`1\\|bad`` |", sub_md)
+            self.assertIn("### ``k`1|bad`` discrepancies", sub_md)
             self.assertNotIn(r"\`", sub_md)
 
             # Existing directory as report_path raises ValueError cleanly.
@@ -2615,6 +3674,395 @@ class ResearchLitTests(unittest.TestCase):
             ns_dir_rep = dict(ns_sub, args={"project_dir": "subproj", "report_path": "existing_rep_dir"})
             with self.assertRaises(ValueError):
                 self._run_top_level_await(script_file, ns_dir_rep)
+
+
+class HxScriptTests(unittest.TestCase):
+    """Verify mailbox locking, noclobber, temp cleanup and error propagation."""
+
+    def test_hx_concurrency_marker_and_error_propagation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ws = root / "proj"
+            handoff = ws / "handoff"
+            shutil.copytree(REPO_ROOT / "starter" / "handoff", handoff)
+            body = root / "body.md"
+            body.write_text(
+                "VERDICT: FYI\nTHIS ROUND: scope\n\n## Claim\nhello\n",
+                encoding="utf-8",
+            )
+            tmpdir = root / "tmp"
+            tmpdir.mkdir()
+            env = os.environ.copy()
+            env.update({"HX_FROM": "claude", "TMPDIR": str(tmpdir)})
+            script = "handoff/hx.sh"
+
+            def start_new(subject: str) -> subprocess.Popen[str]:
+                return subprocess.Popen(
+                    ["bash", script, "new", "codex", subject, "-b", str(body)],
+                    cwd=str(ws),
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+
+            procs = [start_new(f"Concurrent {i}") for i in range(4)]
+            results = [p.communicate(timeout=20) + (p.returncode,) for p in procs]
+            for i, (out, err, rc) in enumerate(results):
+                self.assertEqual(rc, 0, f"proc {i}: {err} {out}")
+
+            msg_files = sorted(
+                p for p in (handoff / "msgs").iterdir() if p.is_file() and p.name != ".gitkeep"
+            )
+            self.assertEqual(len(msg_files), 4, [p.name for p in msg_files])
+            ids = []
+            for msg in msg_files:
+                match = re.match(r"^(\d{4}-\d{2}-\d{2}-\d{2})-", msg.name)
+                self.assertIsNotNone(match, msg.name)
+                ids.append(match.group(1))
+            self.assertEqual(len(set(ids)), 4, ids)
+            inbox = (handoff / "INBOX.md").read_text(encoding="utf-8")
+            for msg_id in ids:
+                row = f"| {msg_id} | claude (Claude) -> codex (Codex) | OPEN |"
+                self.assertIn(row, inbox)
+            self.assertFalse((handoff / ".lock").exists())
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
+            # Missing HX:ROWS marker fails without leaving a message or lock behind.
+            inbox_original = inbox
+            marker_only = inbox_original.replace("<!-- HX:ROWS", "<!-- HX:ROWZ")
+            self.assertNotEqual(marker_only, inbox_original)
+            (handoff / "INBOX.md").write_text(marker_only, encoding="utf-8")
+            before = set(p.name for p in (handoff / "msgs").iterdir())
+            proc = subprocess.run(
+                ["bash", script, "new", "codex", "No marker", "-b", str(body)],
+                cwd=str(ws),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("could not add INBOX row", proc.stderr)
+            self.assertEqual(set(p.name for p in (handoff / "msgs").iterdir()), before)
+            self.assertEqual((handoff / "INBOX.md").read_text(encoding="utf-8"), marker_only)
+            self.assertFalse((handoff / ".lock").exists())
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
+            # Missing msgs directory makes write_head fail and propagates nonzero.
+            (handoff / "INBOX.md").write_text(inbox_original, encoding="utf-8")
+            shutil.rmtree(handoff / "msgs")
+            proc = subprocess.run(
+                ["bash", script, "new", "codex", "No msgs dir", "-b", str(body)],
+                cwd=str(ws),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("could not create message", proc.stderr)
+            self.assertEqual((handoff / "INBOX.md").read_text(encoding="utf-8"), inbox_original)
+            self.assertFalse((handoff / ".lock").exists())
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
+
+class DiskSweepTests(unittest.TestCase):
+    """Verify disk-sweep refuses non-git fallback and does not count failed deletes."""
+
+    def test_disk_sweep_git_requirement_and_failed_remove_accounting(self) -> None:
+        script = REPO_ROOT / "starter" / "scripts" / "disk-sweep.sh"
+        self.assertNotIn("OPT_IN", script.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = os.environ.copy()
+            for key in ("DISK_SWEEP_PROJECTS", "DISK_SWEEP_DUPES_ROOT", "DISK_SWEEP_KEEP_RE"):
+                env.pop(key, None)
+            env["GIT_CEILING_DIRECTORIES"] = str(root)
+
+            plain = root / "plain"
+            plain.mkdir()
+            proc = subprocess.run(
+                ["bash", str(script)],
+                cwd=str(plain),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("not inside a git repository", proc.stderr)
+
+            proc_help = subprocess.run(
+                ["bash", str(script), "--help"],
+                cwd=str(plain),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_help.returncode, 0, proc_help.stderr)
+            self.assertIn("Sections:", proc_help.stdout)
+
+            # Dupes-only mode works outside git with an explicit root.
+            env_dupes = dict(env, DISK_SWEEP_DUPES_ROOT=str(plain))
+            proc_dupes = subprocess.run(
+                ["bash", str(script), "--only", "dupes"],
+                cwd=str(plain),
+                env=env_dupes,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_dupes.returncode, 0, proc_dupes.stderr)
+            self.assertIn("dupes", proc_dupes.stdout)
+            self.assertIn("Total: 0.0 B", proc_dupes.stdout)
+
+            if os.getuid() == 0:
+                self.skipTest("chmod-based delete failure does not apply to root")
+
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(
+                ["git", "init", "-b", "main", str(repo)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            (repo / ".gitignore").write_text("*.aux\n", encoding="utf-8")
+            locked = repo / "locked"
+            locked.mkdir()
+            bad = locked / "bad.aux"
+            bad.write_bytes(b"x" * (2 * 1024 * 1024))
+            locked.chmod(0o555)
+            try:
+                proc_rm = subprocess.run(
+                    ["bash", str(script), "--apply", "--only", "latex-aux"],
+                    cwd=str(repo),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            finally:
+                locked.chmod(0o755)
+            self.assertEqual(proc_rm.returncode, 0, proc_rm.stderr)
+            self.assertTrue(bad.exists())
+            self.assertIn("FAILED to delete:", proc_rm.stderr)
+            self.assertIn(str(bad), proc_rm.stderr)
+            self.assertIn("nothing to remove", proc_rm.stdout)
+            self.assertNotIn("deleted", proc_rm.stdout)
+            self.assertIn("Total: 0.0 B", proc_rm.stdout)
+
+
+class ReadmeLatexCheckTests(unittest.TestCase):
+    """Verify fenced blocks and HTML comments are excluded from LaTeX scanning."""
+
+    def test_readme_latex_check_skips_fences_and_comments(self) -> None:
+        script = REPO_ROOT / "scripts" / "readme-latex-check.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tmpdir = root / "tmp"
+            tmpdir.mkdir()
+            readme = root / "README.md"
+            lines = [
+                "# README",
+                "",
+                "Inline math $x$ stays.",
+                "",
+                "```latex",
+                r"\bm{fenced_bad} and $$",
+                "```",
+                "",
+                "<!--",
+                r"\operatorname{hidden} \mathscr{hidden}",
+                "-->",
+                r"Real issue: \bm{real_bad}",
+                "",
+                r"Line with comment <!-- hidden --> and \overbrace{visible}",
+                "",
+                "~~~text",
+                r"\bm{tilde_bad} $$",
+                "~~~",
+            ]
+            readme.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["TMPDIR"] = str(tmpdir)
+            proc = subprocess.run(
+                ["bash", str(script), str(readme)],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("Found 2 potential issue(s).", proc.stdout)
+            self.assertIn(r"12:Real issue: \bm{real_bad}", proc.stdout)
+            self.assertIn(r"14:Line with comment  and \overbrace{visible}", proc.stdout)
+            for hidden in (
+                "fenced_bad",
+                "tilde_bad",
+                "operatorname",
+                "mathscr",
+                "hidden",
+            ):
+                self.assertNotIn(hidden, proc.stdout, hidden)
+            self.assertEqual(list(tmpdir.iterdir()), [])
+
+            proc_missing = subprocess.run(
+                ["bash", str(script), str(root / "missing.md")],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_missing.returncode, 1)
+            self.assertIn("File not found:", proc_missing.stdout)
+
+
+class DumpCodeTests(unittest.TestCase):
+    """Verify notebook compatibility, collision handling and CLI error paths."""
+
+    def test_dump_code_notebooks_collisions_and_cli_paths(self) -> None:
+        script = RESEARCH_CORE / "skills" / "write-pipeline" / "dump_code.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dir_a = root / "a"
+            dir_b = root / "b"
+            nb_dir = root / "nb"
+            for d in (dir_a, dir_b, nb_dir):
+                d.mkdir()
+            (dir_a / "same.py").write_text("x = 1\n", encoding="utf-8")
+            (dir_b / "same.py").write_text("y = 2\n", encoding="utf-8")
+
+            notebook = {
+                "cells": [
+                    {
+                        "cell_type": "markdown",
+                        "source": ["# Heading\n", "second line\n"],
+                    },
+                    {"cell_type": "code", "source": "print('hi')\n"},
+                    {"cell_type": "code", "kind": 1, "value": "legacy md\n"},
+                    {"kind": 0, "value": ["a\n", "b"]},
+                ]
+            }
+            (nb_dir / "same.ipynb").write_text(json.dumps(notebook), encoding="utf-8")
+
+            out1 = root / "out1"
+            proc = subprocess.run(
+                [
+                    "python3",
+                    str(script),
+                    str(out1),
+                    str(dir_a / "same.py"),
+                    str(dir_b / "same.py"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual((out1 / "same.full.txt").read_text(encoding="utf-8"), "x = 1\n")
+            self.assertEqual((out1 / "same_2.full.txt").read_text(encoding="utf-8"), "y = 2\n")
+
+            out2 = root / "out2"
+            proc = subprocess.run(
+                [
+                    "python3",
+                    str(script),
+                    str(out2),
+                    str(nb_dir / "same.ipynb"),
+                    str(dir_a / "same.py"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            outline = (out2 / "same.outline.txt").read_text(encoding="utf-8")
+            outline_lines = outline.splitlines()
+            self.assertEqual(len(outline_lines), 4, outline)
+            self.assertTrue(outline_lines[0].startswith("[000] MD"), outline_lines[0])
+            self.assertIn("| # Heading", outline_lines[0])
+            self.assertTrue(outline_lines[1].startswith("[001] CODE"), outline_lines[1])
+            self.assertIn("| print('hi')", outline_lines[1])
+            self.assertTrue(outline_lines[2].startswith("[002] MD"), outline_lines[2])
+            self.assertIn("| legacy md", outline_lines[2])
+            self.assertTrue(outline_lines[3].startswith("[003] CODE"), outline_lines[3])
+            self.assertIn("| a", outline_lines[3])
+            full = (out2 / "same.full.txt").read_text(encoding="utf-8")
+            for token in (
+                "[CELL 000] MD",
+                "[CELL 001] CODE",
+                "[CELL 002] MD",
+                "[CELL 003] CODE",
+                "second line",
+                "print('hi')",
+                "legacy md",
+            ):
+                self.assertIn(token, full, token)
+            self.assertEqual((out2 / "same_2.full.txt").read_text(encoding="utf-8"), "x = 1\n")
+
+            # Argument validation: zero or one argument exits 2 with usage.
+            for args in ([], [str(root / "out_usage")]):
+                proc_usage = subprocess.run(
+                    ["python3", str(script), *args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc_usage.returncode, 2, args)
+                self.assertIn("Usage:", proc_usage.stderr)
+
+            # Existing non-directory outdir fails without modifying it.
+            outfile = root / "not_a_dir"
+            outfile.write_text("KEEP\n", encoding="utf-8")
+            proc_outfile = subprocess.run(
+                ["python3", str(script), str(outfile), str(dir_a / "same.py")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_outfile.returncode, 1)
+            self.assertIn("FAILED outdir is not a directory", proc_outfile.stderr)
+            self.assertEqual(outfile.read_text(encoding="utf-8"), "KEEP\n")
+
+            # Per-file failures keep processing and exit nonzero at the end.
+            bad_dir = root / "bad"
+            bad_dir.mkdir()
+            bad_json = bad_dir / "bad.ipynb"
+            bad_json.write_text("{not json", encoding="utf-8")
+            root_list = bad_dir / "list.ipynb"
+            root_list.write_text("[]", encoding="utf-8")
+            no_cells = bad_dir / "nocells.ipynb"
+            no_cells.write_text('{"cells": 5}', encoding="utf-8")
+            missing = bad_dir / "missing.py"
+            good = dir_a / "good.py"
+            good.write_text("print('good')\n", encoding="utf-8")
+            out3 = root / "out3"
+            proc_mixed = subprocess.run(
+                [
+                    "python3",
+                    str(script),
+                    str(out3),
+                    str(bad_json),
+                    str(root_list),
+                    str(no_cells),
+                    str(missing),
+                    str(good),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_mixed.returncode, 1)
+            for failed in (bad_json, root_list, no_cells, missing):
+                self.assertIn(f"FAILED {failed}", proc_mixed.stderr)
+            self.assertEqual((out3 / "good.full.txt").read_text(encoding="utf-8"), "print('good')\n")
 
 
 if __name__ == "__main__":

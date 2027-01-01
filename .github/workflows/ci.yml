@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python test suite
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -B -m unittest discover -s tests -v
+      - name: Run claim-audit selftest
+        run: bash plugins/research-core/skills/claim-audit/selftest.sh
+      - name: Run doc-audit selftest
+        run: bash plugins/research-core/skills/doc-audit/selftest.sh
+      - name: Bash syntax check
+        run: find . -name '*.sh' -not -path './.git/*' -exec bash -n {} +

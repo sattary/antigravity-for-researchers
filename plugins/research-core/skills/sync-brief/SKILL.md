@@ -39,7 +39,7 @@ When in doubt, ask the user.
 4. **Make the targeted edit in `brief.tex`** (via `edit_file`):
    - Add the new theorem statement (without proof)
    - Replace the old formula with the corrected one
-   - Update the status tag (`ESTABLISHED` / `OPEN` / `CORRECTED`) while keeping the finer
+   - Update the status tag (`ESTABLISHED` / `CONJECTURED` / `OPEN`) while keeping the finer
      claim status in `workbook.tex`
    - Add a cross-reference to the `workbook.tex` section label
 5. **Compile `brief.tex`** using `latex-compile`.

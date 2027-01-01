@@ -8,16 +8,29 @@
 
 set -uo pipefail
 if [ -n "${PIPELINE_ROOT:-}" ]; then
-  cd "$PIPELINE_ROOT"
+  if ! cd "$PIPELINE_ROOT"; then
+    echo "pipeline-coverage: cannot cd to PIPELINE_ROOT: $PIPELINE_ROOT" >&2
+    exit 2
+  fi
 elif [ ! -f ".agents/pipeline-map.tsv" ] && [ ! -d "Pipeline" ]; then
-  cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
+  if ! cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)"; then
+    echo "pipeline-coverage: cannot cd to project root" >&2
+    exit 2
+  fi
 fi
 
 MAP_FILE=".agents/pipeline-map.tsv"
 MAP=""
 if [ -f "$MAP_FILE" ]; then
-  MAP=$(grep -vE '^[[:space:]]*(#|$)' "$MAP_FILE" || true)
+  MAP=$(tr -d '\r' < "$MAP_FILE" | grep -vE '^[[:space:]]*(#|$)' || true)
 fi
+
+trim_field() {
+  local s="$1"
+  s="${s#"${s%%[![:space:]]*}"}"
+  s="${s%"${s##*[![:space:]]}"}"
+  printf '%s' "$s"
+}
 
 REAL_DOCS=$(find Pipeline -name '*.md' -type f ! -path 'Pipeline/README.md' 2>/dev/null | sort || true)
 
@@ -30,7 +43,9 @@ fi
 
 echo "=== Pipeline coverage (invariant: every main code has a pipeline) ==="
 missing=0
-while IFS=$'\t' read -r code doc; do
+while IFS=$'\t' read -r code doc _rest; do
+  code=$(trim_field "$code")
+  doc=$(trim_field "$doc")
   [ -z "$code" ] && continue
   cstat="  "; dstat="OK    "
   [ -e "$code" ] || cstat="?!"      # code file missing (map stale)
@@ -42,7 +57,7 @@ echo ""
 echo "=== Orphan pipeline docs (doc present, code not in .agents/pipeline-map.tsv) ==="
 comm -23 \
   <(printf '%s\n' "$REAL_DOCS" | sed '/^$/d') \
-  <(printf '%s\n' "$MAP" | cut -f2 | sed '/^$/d' | sort -u) \
+  <(printf '%s\n' "$MAP" | awk -F'\t' '{gsub(/^[ \t]+|[ \t]+$/, "", $2); if ($2 != "") print $2}' | sort -u) \
   | sed 's/^/  (unmapped) /' || true
 
 echo ""

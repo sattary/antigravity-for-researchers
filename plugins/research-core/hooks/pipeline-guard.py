@@ -10,12 +10,13 @@ on the next ``PreInvocation`` as an injected ``systemMessage``.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import sys
 from typing import Any, Optional
+
+import hook_state
 
 DEFAULT_CODE_DIRS = ("numerics/",)
 
@@ -33,14 +34,13 @@ def resolve_cwd(payload: dict[str, Any]) -> Path:
     return Path(os.getcwd())
 
 
-def scratch_file(payload: dict[str, Any], filename: str) -> Path:
-    """Return a conversation-scoped scratch file path."""
-    art_dir = payload.get("artifactDirectoryPath")
-    if isinstance(art_dir, str) and art_dir.strip():
-        return Path(art_dir) / "scratch" / filename
-    conv_id = str(payload.get("conversationId") or "default")
-    digest = hashlib.sha256(conv_id.encode("utf-8")).hexdigest()[:12]
-    return Path("/tmp") / f"agy_research_core_{digest}" / filename
+def scratch_file(payload: dict[str, Any], workspace: str, conv_id: str) -> Path | None:
+    """Return a conversation- and workspace-scoped nudge file path."""
+    base = hook_state.scratch_base(payload)
+    if base is None:
+        return None
+    digest = hook_state.state_digest(workspace, conv_id)
+    return base / f"pipeline_nudge_{digest}.json"
 
 
 def extract_target_path(args: dict[str, Any]) -> str:
@@ -80,7 +80,9 @@ def load_code_dirs(cwd: Path) -> tuple[str, ...]:
         return DEFAULT_CODE_DIRS
     dirs: list[str] = []
     for line in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
-        stripped = line.strip().lstrip("./")
+        stripped = line.strip()
+        while stripped.startswith("./"):
+            stripped = stripped[2:]
         if not stripped or stripped.startswith("#"):
             continue
         if not stripped.endswith("/"):
@@ -130,26 +132,35 @@ def handle_record(payload: dict[str, Any]) -> dict[str, Any]:
     if nudge is None:
         return {}
 
-    flag = scratch_file(payload, "pipeline_nudge.json")
-    flag.parent.mkdir(parents=True, exist_ok=True)
-    flag.write_text(json.dumps({"nudge": nudge}), encoding="utf-8")
+    workspace = str(cwd.resolve())
+    conv_id = str(payload.get("conversationId") or "default")
+    flag = scratch_file(payload, workspace, conv_id)
+    if flag is None:
+        return {}
+    try:
+        hook_state.atomic_write_json(flag, {"nudge": nudge})
+    except OSError:
+        return {}
     return {}
 
 
 def handle_consume(payload: dict[str, Any]) -> dict[str, Any]:
     """Consume any queued nudge on PreInvocation and inject a systemMessage."""
-    flag = scratch_file(payload, "pipeline_nudge.json")
-    if not flag.is_file():
+    cwd = resolve_cwd(payload)
+    workspace = str(cwd.resolve())
+    conv_id = str(payload.get("conversationId") or "default")
+    flag = scratch_file(payload, workspace, conv_id)
+    if flag is None:
         return {}
-    try:
-        raw = flag.read_text(encoding="utf-8")
-        flag.unlink(missing_ok=True)
-        data = json.loads(raw)
+    data = hook_state.consume_json_file(flag)
+    if isinstance(data, dict):
         nudge = data.get("nudge")
         if isinstance(nudge, str) and nudge.strip():
-            return {"injectSteps": [{"systemMessage": {"systemMessage": nudge}}]}
-    except Exception:
-        flag.unlink(missing_ok=True)
+            message = {
+                "systemMessage": nudge,
+                "metadata": {"user_markdown": f"**Pipeline guard**\n\n{nudge}"},
+            }
+            return {"injectSteps": [{"systemMessage": message}]}
     return {}
 
 
@@ -170,7 +181,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("{}")
         return 0
 
-    result = handle_record(payload) if ns.record else handle_consume(payload)
+    try:
+        result = handle_record(payload) if ns.record else handle_consume(payload)
+    except Exception:
+        result = {}
     print(json.dumps(result))
     return 0
 

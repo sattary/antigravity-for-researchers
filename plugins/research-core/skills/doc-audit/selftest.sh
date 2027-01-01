@@ -211,6 +211,81 @@ printf '# Project\n\n## Files\n- x\n\n## Current status\n- ok\n' > "$R/GEMINI.md
 check "type: agent-guide (GEMINI.md)" "$R/GEMINI.md" 0 'type detected +: agent-guide'
 check "[10] clean on GEMINI.md with Files + Current status" "$R/GEMINI.md" 0 "nothing missing for type 'agent-guide'"
 
+# --- 14. fenced code blocks are stripped before link/pointer/marker checks
+cat > "$R/docs/fenced.md" <<'EOF'
+# Route map for the project
+## Honesty ledger
+Next task: none. Stop rule: none.
+```bash
+# TODO not a marker; see [dead](numerics/nothere.py) and numerics/gone_script.py
+python3 numerics/real_script.py
+```
+EOF
+check "fenced code blocks: dead link ignored" "$R/docs/fenced.md" 0 '0 dangling refs' 'dead relative link'
+check "fenced code blocks: pointer ignored" "$R/docs/fenced.md" 0 '0 unresolved pointers' 'gone_script.py'
+check "fenced code blocks: marker ignored" "$R/docs/fenced.md" 0 '0 markers' 'TODO'
+
+# --- 15. biblatex citation commands and optional args on \addbibresource
+cat > "$R/biblatex.tex" <<'EOF'
+\documentclass{article}
+\addbibresource[backend=biber,style=numeric]{refs.bib}
+\begin{document}
+\parencite{knownkey} \textcite{knownkey} \autocite{knownkey}
+\footcite{knownkey} \fullcite{knownkey} \citeauthor{knownkey} \citeyear{knownkey}
+\end{document}
+EOF
+printf '@article{knownkey,\n  title={T},\n}\n' > "$R/refs.bib"
+check "biblatex: optional \addbibresource resolves bib keys" "$R/biblatex.tex" 0 '0 dangling refs' 'cite\{knownkey\}'
+cat > "$R/biblatex_bad.tex" <<'EOF'
+\documentclass{article}
+\addbibresource[backend=biber]{refs.bib}
+\begin{document}
+\parencite[see][p. 2]{nokey}
+\end{document}
+EOF
+check "biblatex: \\parencite unknown key fires" "$R/biblatex_bad.tex" 0 'cite\{nokey\} -> no' 'cite\{knownkey\}'
+
+# --- 16. pointer extensions include png/svg/ipynb/yaml/yml/npy/npz
+mkdir -p "$R/figures"
+for p in figures/plot.png figures/diagram.svg numerics/notes.ipynb config.yaml data.yml array.npy archive.npz; do
+  printf 'x\n' > "$R/$p"
+done
+cat > "$R/sections/s9.tex" <<'EOF'
+\section{Ext}
+See figures/plot.png, figures/diagram.svg, numerics/notes.ipynb,
+config.yaml, data.yml, array.npy, archive.npz, and figures/missing.png.
+EOF
+check "[5] resolves png/svg/ipynb/yaml/yml/npy/npz pointers" "$R/sections/s9.tex" 0 '1 unresolved' 'plot.png ->|diagram.svg ->|notes.ipynb ->|config.yaml ->|data.yml ->|array.npy ->|archive.npz ->'
+
+# --- 17. --manifest verifies claim-to-artifact SHA-256 bindings
+mkdir -p "$R/audits"
+sha_of() { perl -MDigest::SHA=sha256_hex -0777 -ne 'print sha256_hex($_)' "$1"; }
+doc_sha=$(sha_of "$R/sections/s9.tex")
+in_sha=$(sha_of "$R/numerics/real_script.py")
+cat > "$R/audits/claims.json" <<EOF
+{"claims":[{"claim_id":"C1","doc":"sections/s9.tex","line":1,"doc_sha256":"$doc_sha","inputs":[{"path":"numerics/real_script.py","sha256":"$in_sha"}]}]}
+EOF
+out=$("$LINT" "$R/sections/s9.tex" --root "$R" --manifest "$R/audits/claims.json" 2>&1); rc=$?
+if [ "$rc" = 0 ] && echo "$out" | grep -qE '2 bound artifact hash\(es\) verified'; then
+  printf "  PASS  %s\n" "--manifest passes on matching hashes"; pass=$((pass+1))
+else
+  printf "  FAIL  %s (exit %s)\n" "--manifest passes on matching hashes" "$rc"; fail=$((fail+1))
+fi
+printf 'print(2)\n' > "$R/numerics/real_script.py"
+out=$("$LINT" "$R/sections/s9.tex" --root "$R" --manifest "$R/audits/claims.json" 2>&1); rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep -qE 'C1 inputs sha256 mismatch: numerics/real_script.py'; then
+  printf "  PASS  %s\n" "--manifest fails on SHA mismatch"; pass=$((pass+1))
+else
+  printf "  FAIL  %s (exit %s)\n" "--manifest fails on SHA mismatch" "$rc"; fail=$((fail+1))
+fi
+printf 'print(1)\n' > "$R/numerics/real_script.py"
+out=$("$LINT" "$R/sections/s9.tex" --root "$R" --manifest "$R/audits/missing.json" 2>&1); rc=$?
+if [ "$rc" = 1 ] && echo "$out" | grep -qE 'manifest missing'; then
+  printf "  PASS  %s\n" "--manifest fails on missing manifest"; pass=$((pass+1))
+else
+  printf "  FAIL  %s (exit %s)\n" "--manifest fails on missing manifest" "$rc"; fail=$((fail+1))
+fi
+
 echo
 printf "=== %d passed, %d failed\n" "$pass" "$fail"
 [ "$fail" = 0 ] || exit 1

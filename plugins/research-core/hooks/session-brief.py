@@ -218,13 +218,28 @@ def build_brief(cwd: Path) -> Optional[str]:
     return "\n".join(lines)
 
 
+def build_user_markdown(brief: str) -> str:
+    """Render the session brief as concise markdown for the user pane."""
+    lines = brief.splitlines()
+    heading = lines[0] if lines else "[research-core session brief]"
+    body = [f"- {line}" for line in lines[1:]]
+    parts = [f"### {heading}"]
+    if body:
+        parts.extend(["", *body])
+    return "\n".join(parts)
+
+
 def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
     """Evaluate SessionStart payload and return strict protojson response."""
     cwd = resolve_cwd(payload)
     brief = build_brief(cwd)
     if not brief:
         return {}
-    return {"injectSteps": [{"systemMessage": {"systemMessage": brief}}]}
+    message = {
+        "systemMessage": brief,
+        "metadata": {"user_markdown": build_user_markdown(brief)},
+    }
+    return {"injectSteps": [{"systemMessage": message}]}
 
 
 def main() -> int:

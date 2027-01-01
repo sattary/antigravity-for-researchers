@@ -1,0 +1,126 @@
+% afr-schematic.tex -- shared schematic style for Antigravity for Researchers
+% afr-style-version: 1.0.0
+% afr-palette-ink: #1A1A1A
+% afr-palette-blue: #0072B2
+% afr-palette-orange: #D55E00
+% afr-palette-green: #009E73
+% afr-palette-purple: #CC79A7
+% afr-palette-sky: #56B4E9
+% afr-palette-yellow: #F0E442
+% afr-palette-gray: #6B7280
+% afr-palette-grid: #E5E7EB
+% afr-preset-default-single-mm: 89.0
+% afr-preset-default-double-mm: 183.0
+% afr-preset-nature-single-mm: 89.0
+% afr-preset-nature-double-mm: 183.0
+% afr-preset-aps-single-mm: 85.0
+% afr-preset-aps-double-mm: 172.0
+% afr-preset-ieee-single-mm: 88.9
+% afr-preset-ieee-double-mm: 182.0
+% afr-preset-science-single-mm: 57.0
+% afr-preset-science-double-mm: 184.0
+% afr-fonts-serif: STIX Two Text, STIX
+% afr-fonts-sans: Helvetica, Arial, Liberation Sans
+% afr-colormap-sequential: viridis
+% afr-colormap-diverging: RdBu_r
+% afr-colormap-banned: jet, rainbow, hsv, gist_rainbow
+% afr-layouts: 1x1, 2x1, 1x2, 2x2, 1+2, 2+1
+\RequirePackage{xcolor}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\RequirePackage{fontspec}
+\IfFontExistsTF{STIX Two Text}{%
+  \setmainfont{STIX Two Text}%
+}{%
+  \IfFontExistsTF{STIX}{%
+    \setmainfont{STIX}%
+  }{%
+    \PackageError{afr-schematic}{Required font STIX Two Text or STIX not found}%
+      {Install STIX Two Text or STIX. Silent font fallback is disabled.}%
+  }%
+}
+\definecolor{afrInk}{HTML}{1A1A1A}
+\definecolor{afrBlue}{HTML}{0072B2}
+\definecolor{afrOrange}{HTML}{D55E00}
+\definecolor{afrGreen}{HTML}{009E73}
+\definecolor{afrPurple}{HTML}{CC79A7}
+\definecolor{afrSky}{HTML}{56B4E9}
+\definecolor{afrYellow}{HTML}{F0E442}
+\definecolor{afrGray}{HTML}{6B7280}
+\definecolor{afrGrid}{HTML}{E5E7EB}
+\newcommand{\afrseriffont}{STIX Two Text}
+\newcommand{\afrseriffallback}{STIX}
+\newcommand{\afrfontsansname}{Helvetica, Arial, Liberation Sans}
+\newcommand{\afrfontbase}{8pt}
+\newcommand{\afrfontticks}{7pt}
+\newcommand{\afrfontlegend}{7pt}
+\newcommand{\afrfontfloor}{6pt}
+\newcommand{\afrlinewidth}{1.2pt}
+\newcommand{\afrthinwidth}{0.8pt}
+\newcommand{\afraxeswidth}{0.6pt}
+\newcommand{\afrgridwidth}{0.4pt}
+\newcommand{\afrmarkersize}{4.0pt}
+\newcommand{\afrcapsize}{2.5pt}
+\newcommand{\afrtickwidth}{0.6pt}
+\newcommand{\afrticklength}{3.0pt}
+\newcommand{\afrwidthdefaultsingle}{89mm}
+\newcommand{\afrwidthdefaultdouble}{183mm}
+\newcommand{\afrwidthnaturesingle}{89mm}
+\newcommand{\afrwidthnaturedouble}{183mm}
+\newcommand{\afrwidthapssingle}{85mm}
+\newcommand{\afrwidthapsdouble}{172mm}
+\newcommand{\afrwidthieeesingle}{88.9mm}
+\newcommand{\afrwidthieeedouble}{182mm}
+\newcommand{\afrwidthsciencesingle}{57mm}
+\newcommand{\afrwidthsciencedouble}{184mm}
+\newcommand{\afrgridstep}{1mm}
+\newcommand{\afrmargin}{2mm}
+\AtBeginDocument{\fontsize{\afrfontbase}{9.6pt}\selectfont}
+\tikzset{
+  afrProcess/.style={
+    draw=afrBlue,
+    fill=afrBlue!8,
+    line width=\afrthinwidth,
+    rounded corners=1mm,
+    inner sep=1.2mm,
+    text=afrInk,
+    font=\fontsize{\afrfontbase}{9.6pt}\selectfont
+  },
+  afrStore/.style={
+    draw=afrGreen,
+    fill=afrGreen!8,
+    line width=\afrthinwidth,
+    rectangle,
+    inner sep=1.2mm,
+    text=afrInk,
+    font=\fontsize{\afrfontbase}{9.6pt}\selectfont
+  },
+  afrInput/.style={
+    draw=afrGray,
+    fill=afrGray!8,
+    line width=\afrthinwidth,
+    rounded corners=2mm,
+    inner sep=1.2mm,
+    text=afrInk,
+    font=\fontsize{\afrfontbase}{9.6pt}\selectfont
+  },
+  afrBoundary/.style={
+    draw=afrInk,
+    fill=none,
+    densely dashed,
+    line width=\afraxeswidth,
+    rounded corners=1mm,
+    inner sep=\afrmargin,
+    font=\fontsize{\afrfontticks}{8.4pt}\selectfont
+  },
+  afrArrow/.style={
+    -{Stealth[length=1.8mm, width=1.4mm]},
+    draw=afrInk,
+    line width=\afrthinwidth,
+    rounded corners=0.5mm
+  },
+  afrGridLine/.style={
+    draw=afrGrid,
+    line width=\afrgridwidth
+  }
+}

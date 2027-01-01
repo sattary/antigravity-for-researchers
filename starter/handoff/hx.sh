@@ -14,6 +14,7 @@
 # Portable: bash 3.2 (macOS), no GNU-only flags.
 
 set -u
+set -C
 # Resolve the script path BEFORE cd'ing: usage() reads its own header, and with
 # a relative $0 (the normal "bash handoff/hx.sh ...") that read fails silently
 # after the cd, so the help text could never print.
@@ -32,6 +33,54 @@ usage() { sed -n '2,14p' "$SELF" | sed 's/^# \{0,1\}//'; exit 1; }
 die() { echo "hx: $*" >&2; exit 1; }
 # a caller-supplied path, resolved against the caller's directory (see ORIGIN_PWD)
 resolve_path() { case "$1" in /*) echo "$1" ;; *) echo "$ORIGIN_PWD/$1" ;; esac; }
+
+DIR="$PWD"
+TMP_PATH=""
+TMP_LIST=""
+LOCK_DIR=""
+LOCK_HELD=0
+
+cleanup() {
+  local f
+  if [ -n "$TMP_LIST" ]; then
+    printf '%s' "$TMP_LIST" | while IFS= read -r f; do
+      [ -n "$f" ] && rm -f "$f"
+    done
+  fi
+  if [ "$LOCK_HELD" = 1 ]; then
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD=0
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+make_tmp() {
+  TMP_PATH=$(mktemp "${TMPDIR:-/tmp}/hx.XXXXXX") || die "mktemp failed"
+  TMP_LIST="${TMP_LIST}${TMP_PATH}
+"
+}
+
+acquire_lock() {
+  local tries=0
+  LOCK_DIR="$DIR/.lock"
+  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 100 ]; then
+      die "timed out waiting for lock $LOCK_DIR"
+    fi
+    sleep 0.1 2>/dev/null || sleep 1
+  done
+  LOCK_HELD=1
+}
+
+release_lock() {
+  if [ "$LOCK_HELD" = 1 ]; then
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    LOCK_HELD=0
+  fi
+}
 
 # --- identities: agent key + the MODEL behind it -----------------------------
 # "claude" and "codex" are the CLI, not the model, and the model is what a
@@ -121,7 +170,7 @@ cmd_mine() {
 }
 
 write_head() {  # $1=path $2=id $3=from-key $4=to-key $5=subject $6=thread-slug
-  cat > "$1" <<EOF
+  if ! cat > "$1" <<EOF
 ID: $2
 FROM: $(identity_of "$3")
 TO: $(identity_of "$4")
@@ -130,10 +179,15 @@ SUBJECT: $5
 THREAD: $6
 STATUS: OPEN
 EOF
+  then
+    echo "hx: failed to create $1 (does it already exist?)" >&2
+    return 1
+  fi
+  return 0
 }
 
 stub_body() {  # $1=path -- appended after the header
-  cat >> "$1" <<'EOF'
+  if ! cat >> "$1" <<'EOF'
 VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>
 THIS ROUND: <claim status + scope; what this round does NOT establish>
 
@@ -150,6 +204,11 @@ THIS ROUND: <claim status + scope; what this round does NOT establish>
 ## Needs from you
 <the specific action, or "nothing -- FYI">
 EOF
+  then
+    echo "hx: failed to append body to $1" >&2
+    return 1
+  fi
+  return 0
 }
 
 # Append a body file. If it starts with "VERDICT:" it is used verbatim; else a
@@ -157,9 +216,14 @@ EOF
 append_body() {  # $1=path $2=bodyfile
   [ -f "$2" ] || die "body file not found: $2"
   [ -s "$2" ] || die "body file is empty: $2"
-  grep -q '^VERDICT:' "$2" || printf 'VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>\n' >> "$1"
-  grep -q '^THIS ROUND:' "$2" || printf 'THIS ROUND: <claim status + scope; what this round does NOT establish>\n\n' >> "$1"
-  cat "$2" >> "$1"
+  if ! grep -q '^VERDICT:' "$2"; then
+    printf 'VERDICT: <CONFIRMED|CORRECTED|REFUTED|FYI|ASK>\n' >> "$1" || return 1
+  fi
+  if ! grep -q '^THIS ROUND:' "$2"; then
+    printf 'THIS ROUND: <claim status + scope; what this round does NOT establish>\n\n' >> "$1" || return 1
+  fi
+  cat "$2" >> "$1" || return 1
+  return 0
 }
 
 # --- lint: the backstop. A message that is still a template, or over the line
@@ -209,14 +273,28 @@ cmd_lint() {
 }
 
 add_row() {  # $1=id $2=from-key $3=to-key $4=subject -- insert ABOVE the HX:ROWS marker
+  if ! grep -q '^<!-- HX:ROWS' "$INBOX"; then
+    echo "hx: INBOX.md is missing the HX:ROWS marker; refusing to insert a row" >&2
+    return 1
+  fi
   subj=$(printf '%s' "$4" | sed 's/|/\\|/g')
   row=$(printf '| %s | %s -> %s | OPEN | %s |' "$1" "$(identity_of "$2")" "$(identity_of "$3")" "$subj")
-  tmp=$(mktemp)
+  make_tmp
+  local tmp="$TMP_PATH"
   # write BACK into INBOX.md rather than mv-ing the temp file over it: mktemp
   # creates mode 600, and a mv would silently make the index owner-only.
-  ROW="$row" awk '/^<!-- HX:ROWS/ { print ENVIRON["ROW"] } { print }' "$INBOX" > "$tmp" \
-    && cat "$tmp" > "$INBOX"
+  if ! ROW="$row" awk '/^<!-- HX:ROWS/ { print ENVIRON["ROW"] } { print }' "$INBOX" >| "$tmp"; then
+    rm -f "$tmp"
+    echo "hx: failed to prepare INBOX row" >&2
+    return 1
+  fi
+  if ! cat "$tmp" >| "$INBOX"; then
+    rm -f "$tmp"
+    echo "hx: failed to update INBOX.md" >&2
+    return 1
+  fi
   rm -f "$tmp"
+  return 0
 }
 
 # Shared option parser for new/reply. Sets BODY, THREADOPT, STUB and leaves the
@@ -261,10 +339,10 @@ require_body() {  # $1 = the subcommand name, for the message
 
 finish_msg() {  # $1=path
   if [ "$STUB" = 1 ] && [ -z "$BODY" ]; then
-    stub_body "$1"
+    stub_body "$1" || return 1
     echo "  !! STUB written. It is NOT sendable: fill it in, then run 'bash handoff/hx.sh lint'."
   else
-    append_body "$1" "$BODY"
+    append_body "$1" "$BODY" || return 1
     lc=$(wc -l < "$1" | tr -d ' ')
     echo "  body from $BODY -- $lc lines (cap $MAXLINES)"
     [ "$lc" -gt "$MAXLINES" ] && echo "  !! OVER THE CAP by $((lc - MAXLINES)) lines. Trim it; 'hx.sh lint' will fail."
@@ -277,14 +355,28 @@ cmd_new() {
   to=$(agent_key "$POSN1"); sub="$POSN2"
   { [ -z "$to" ] || [ -z "$sub" ]; } && usage
   require_body new
-  from=$(whoami_agent); id=$(next_id)
+  from=$(whoami_agent)
+  acquire_lock
+  id=$(next_id)
   # thread slug: explicit -t wins, else derived from the subject. The filename
   # is built from the THREAD slug so the two can never disagree.
   if [ -n "$THREADOPT" ]; then slug=$(slugify "$THREADOPT"); else slug=$(slugify "$sub"); fi
   f="msgs/${id}-${from}-to-${to}-${slug}.md"
-  write_head "$f" "$id" "$from" "$to" "$sub" "$slug"
-  finish_msg "$f"
-  add_row "$id" "$from" "$to" "$sub"
+  if ! write_head "$f" "$id" "$from" "$to" "$sub" "$slug"; then
+    release_lock
+    die "could not create message $f"
+  fi
+  if ! finish_msg "$f"; then
+    rm -f "$f"
+    release_lock
+    die "could not write message body to $f"
+  fi
+  if ! add_row "$id" "$from" "$to" "$sub"; then
+    rm -f "$f"
+    release_lock
+    die "could not add INBOX row for $f"
+  fi
+  release_lock
   echo "created $f"
 }
 
@@ -299,11 +391,24 @@ cmd_reply() {
   to=$(agent_key "$(field "$src" FROM)")
   slug=$(field "$src" THREAD)
   [ -z "$sub" ] && sub="re: $(field "$src" SUBJECT)"
+  acquire_lock
   id=$(next_id)
   f="msgs/${id}-${from}-to-${to}-${slug}.md"
-  write_head "$f" "$id" "$from" "$to" "$sub" "$slug"
-  finish_msg "$f"
-  add_row "$id" "$from" "$to" "$sub"
+  if ! write_head "$f" "$id" "$from" "$to" "$sub" "$slug"; then
+    release_lock
+    die "could not create message $f"
+  fi
+  if ! finish_msg "$f"; then
+    rm -f "$f"
+    release_lock
+    die "could not write message body to $f"
+  fi
+  if ! add_row "$id" "$from" "$to" "$sub"; then
+    rm -f "$f"
+    release_lock
+    die "could not add INBOX row for $f"
+  fi
+  release_lock
   echo "created $f   (thread: $slug)"
 }
 
@@ -319,9 +424,12 @@ cmd_close() {
     [ -n "$g" ] || continue
     tid=$(field "$g" ID)
     sed -i '' 's/^STATUS: .*/STATUS: CLOSED/' "$g" 2>/dev/null || sed -i 's/^STATUS: .*/STATUS: CLOSED/' "$g"
-    git mv "$g" archive/ 2>/dev/null || mv "$g" archive/
+    git mv "$g" archive/ 2>/dev/null || mv "$g" archive/ || die "failed to archive $g"
     # drop this message's row using its ID field, not a parsed filename
-    tmp=$(mktemp); grep -v "^| ${tid} " "$INBOX" > "$tmp" && cat "$tmp" > "$INBOX"
+    make_tmp
+    local tmp="$TMP_PATH"
+    grep -v "^| ${tid} " "$INBOX" >| "$tmp" || true
+    cat "$tmp" >| "$INBOX" || die "failed to update INBOX.md"
     rm -f "$tmp"
     n=$((n + 1))
   done <<< "$files"

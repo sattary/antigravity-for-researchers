@@ -2,7 +2,7 @@
 # doc_lint.sh — mechanical tells that a DOCUMENT claims more than it supports, points at
 # files that no longer exist, or breaks the project's record discipline.
 #
-# Usage:  bash <skill-dir>/doc_lint.sh <file.tex|file.md> [--root <dir>]
+# Usage:  bash <skill-dir>/doc_lint.sh <file.tex|file.md> [--root <dir>] [--manifest <claims.json>]
 #         LINTMAX=80 bash ... doc_lint.sh <file>      # lines listed per section (default 40)
 #         DOC_LINT_DIRS="src tests" bash ... doc_lint.sh <file>   # extra pointer search roots
 #
@@ -33,6 +33,7 @@
 # gate on its own verdict.  A failure to parse is not a finding, it is the tool not doing
 # its job, and that does exit nonzero:
 #   0  parsed a non-empty document (whatever the findings)
+#   1  --manifest verification failed (missing manifest, missing artifact, or SHA mismatch)
 #   2  file missing / unreadable / usage error
 #   3  VACUOUS — the file is empty or has no content lines; nothing was audited
 #
@@ -48,15 +49,19 @@ SEARCH_DIRS="numerics scripts code data logs docs figures publications handoff h
 SEARCH_DIRS="${DOC_LINT_DIRS:-$SEARCH_DIRS}"
 # -----------------------------------------------------------------------------------------
 
-f=""; root=""
+f=""; root=""; manifest=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --root) shift; root="${1:-}";;
-    -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
+    --manifest) shift; manifest="${1:-}";;
+    -h|--help) sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 2;;
     *) if [ -z "$f" ]; then f="$1"; else echo "doc_lint: unexpected argument '$1'" >&2; exit 2; fi;;
   esac
   shift
 done
+if [ -n "$manifest" ] && [ -z "$root" ]; then
+  root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+fi
 
 if [ -z "$f" ] || [ ! -f "$f" ]; then
   echo "usage: bash doc_lint.sh <file.tex|file.md> [--root <project-root>]" >&2
@@ -86,17 +91,40 @@ trap 'rm -f "$idx"' EXIT
 
 LINTMAX="${LINTMAX:-40}"
 
-perl - "$fabs" "$root" "$maxlines" "$idx" "$LINTMAX" "$SEARCH_DIRS" <<'PERL'
+perl - "$fabs" "$root" "$maxlines" "$idx" "$LINTMAX" "$SEARCH_DIRS" "$manifest" <<'PERL'
 use strict; use warnings;
 use File::Basename qw(dirname basename);
+use File::Find qw(find);
+use Digest::SHA qw(sha256_hex);
+use JSON::PP qw(decode_json);
 
-my ($file, $root, $maxlines, $idxfile, $cap, $searchdirs) = @ARGV;
+my ($file, $root, $maxlines, $idxfile, $cap, $searchdirs, $manifest_path) = @ARGV;
 my @searchdirs = grep { length } split /\s+/, $searchdirs;
 
 # ------------------------------------------------------------------ helpers
 sub slurp { my $p = shift; open my $h, '<', $p or return (); my @l = <$h>; close $h; chomp @l; return @l; }
 sub rel   { my $p = shift; my $r = $p; $r =~ s/^\Q$root\E\/?//; return $r; }
 sub strip_tex_comment { my $l = shift; $l =~ s/(?<!\\)%.*$//; return $l; }
+sub sha256_file_hex {
+  my $p = shift;
+  open my $h, '<', $p or return '';
+  binmode $h;
+  local $/; my $data = <$h>;
+  close $h;
+  return sha256_hex(defined $data ? $data : '');
+}
+sub dir_manifest_hex {
+  my $dir = shift;
+  my @files;
+  find({ wanted => sub { push @files, $File::Find::name if -f $File::Find::name; }, no_chdir => 1 }, $dir);
+  @files = sort map { my $r = $_; $r =~ s/^\Q$dir\E\/?//; $r } @files;
+  my $digest = Digest::SHA->new(256);
+  for my $f (@files) {
+    my $full = "$dir/$f";
+    $digest->add("$f\t" . (-s $full) . "\t" . sha256_file_hex($full) . "\n");
+  }
+  return $digest->hexdigest;
+}
 sub say_line { my ($ln, $txt) = @_; $txt =~ s/\s+/ /g; $txt = substr($txt, 0, 150); printf("  L%-6s %s\n", $ln, $txt); }
 sub listing {   # print up to $cap entries of [ln, text]; the rest as a count
   my @rows = @_;
@@ -148,6 +176,23 @@ if ($ncontent == 0) {
   print "    Every 'none' below would be the ABSENCE OF INPUT, not the absence of a problem.\n";
   print "=== SUMMARY: NOTHING PARSED -- VACUOUS RUN, NOT A CLEAN ONE.\n";
   exit 3;
+}
+
+# Strip fenced code blocks in markdown across ALL sections (line numbers preserved).
+if ($is_md) {
+  my @masked;
+  my $infence = 0; my $fencechar = '';
+  for my $l (@lines) {
+    if (!$infence && $l =~ /^\s*(`{3,}|~{3,})/) {
+      $infence = 1; $fencechar = substr($1, 0, 1); push @masked, ''; next;
+    }
+    if ($infence) {
+      $infence = 0 if $l =~ /^\s*\Q$fencechar\E{3,}\s*$/;
+      push @masked, ''; next;
+    }
+    push @masked, $l;
+  }
+  @lines = @masked;
 }
 
 # ---- label universe (tex only): the master's full \input closure when we can find it
@@ -212,7 +257,7 @@ if ($is_tex) {
       $l = strip_tex_comment($l);
       while ($l =~ /\\label\{([^}]+)\}/g) { push @{$labels{$1}}, rel($p) . ":$ln"; }
       while ($l =~ /\\bibitem(?:\[[^\]]*\])?\{([^}]+)\}/g) { $bibkeys{$1} = 1; }
-      while ($l =~ /\\(?:bibliography|addbibresource)\{([^}]+)\}/g) {
+      while ($l =~ /\\(?:bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}/g) {
         for my $b (split /,/, $1) {
           $b =~ s/^\s+|\s+$//g; $b .= '.bib' unless $b =~ /\.bib$/;
           for my $try (dirname($p) . "/$b", ($master ? dirname($master) . "/$b" : ())) {
@@ -231,7 +276,7 @@ if ($is_tex) {
   for my $l (@lines) { my $s = strip_tex_comment($l);
     $tl += () = $s =~ /\\label\{/g;
     $tr += () = $s =~ /\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref)\*?\{/g;
-    $tc += () = $s =~ /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{/g; }
+    $tc += () = $s =~ /\\(?:cite[a-zA-Z]*|parencite|textcite|autocite|footcite|fullcite|smartcite|Parencite|Textcite|Autocite|Footcite|Fullcite)\*?(?:\[[^\]]*\])*\{/g; }
   printf("    labels/refs/cites : %d / %d / %d in this file; %d labels, %d bib keys in universe\n", $tl, $tr, $tc, scalar(keys %labels), scalar(keys %bibkeys));
 }
 print "    handoff line cap  : $maxlines (from handoff/hx.sh)\n" if $type eq 'handoff';
@@ -248,7 +293,7 @@ if ($is_tex) {
     while ($s =~ /\\(?:ref|eqref|cref|Cref|autoref|pageref|nameref)\*?\{([^}]+)\}/g) {
       for my $k (split /,/, $1) { $k =~ s/^\s+|\s+$//g; next if $k eq ''; push @bad1, [$ln, "\\ref{$k} -> no \\label in universe"] unless exists $labels{$k}; }
     }
-    while ($s =~ /\\cite[a-zA-Z]*\*?(?:\[[^\]]*\])*\{([^}]+)\}/g) {
+    while ($s =~ /\\(?:cite[a-zA-Z]*|parencite|textcite|autocite|footcite|fullcite|smartcite|Parencite|Textcite|Autocite|Footcite|Fullcite)\*?(?:\[[^\]]*\])*\{([^}]+)\}/g) {
       for my $k (split /,/, $1) { $k =~ s/^\s+|\s+$//g; next if $k eq ''; push @bad1, [$ln, "\\cite{$k} -> no \\bibitem or .bib entry in universe"] unless exists $bibkeys{$k}; }
     }
   }
@@ -334,7 +379,7 @@ my @bad5; my %seenptr;
     $ln++;
     my $s = $is_tex ? strip_tex_comment($l) : $l;
     $s =~ s/\\_/_/g; $s =~ s/\\(?:texttt|path|url|verb)\{/{/g;
-    while ($s =~ /(?<![\w\/.-])((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]*[A-Za-z0-9_-]\.(?:wls|m|nb|wb|sh|py|jl|jsonl?|R|c|cpp|f90|tex|md|log|txt|toml|csv|dat|bib|pdf))\b/g) {
+    while ($s =~ /(?<![\w\/.-])((?:[A-Za-z0-9_.-]+\/)*[A-Za-z0-9_.-]*[A-Za-z0-9_-]\.(?:wls|m|nb|wb|sh|py|jl|jsonl?|R|c|cpp|f90|tex|md|log|txt|toml|csv|dat|bib|pdf|png|svg|ipynb|yaml|yml|npy|npz))\b/g) {
       my $t = $1;
       next if $t =~ /[*{}<>]/ || $t =~ m{://} || $t =~ /^\.+$/;
       next if $t =~ /^(?:e|i|cf|vs|et|al|resp|eq|fig|sec|ref|no|approx|rel|abs)\.[a-z]$/i;   # i.e., e.g. style tokens
@@ -425,11 +470,94 @@ if ($type eq 'strategy-map') {
 if (@bad10) { listing(@bad10); } else { print "    nothing missing for type '$type'\n"; }
 print "\n";
 
+# ------------------------------------------------------------------ [11] claim manifest
+my @bad11;
+my $manifest_checked = 0;
+if (defined $manifest_path && length $manifest_path) {
+  print "--- [11] CLAIM MANIFEST BINDINGS (--manifest)\n";
+  my $mp = $manifest_path;
+  $mp = -f $mp ? $mp : "$root/$mp" unless $mp =~ m{^/};
+  if (!-f $mp) {
+    push @bad11, ['-', "manifest missing: " . rel($mp)];
+  } else {
+    open my $mh, '<', $mp or push @bad11, ['-', "manifest unreadable: " . rel($mp)];
+    if ($mh) {
+      local $/; my $raw = <$mh>; close $mh;
+      my $data = eval { decode_json($raw) };
+      if (!defined $data) { push @bad11, ['-', "manifest invalid JSON: " . rel($mp)]; }
+      else {
+        my @claims;
+        if (ref($data) eq 'ARRAY') { @claims = @$data; }
+        elsif (ref($data) eq 'HASH' && ref($data->{claims}) eq 'ARRAY') { @claims = @{$data->{claims}}; }
+        else { push @bad11, ['-', "manifest has no claims list: " . rel($mp)]; }
+        for my $cl (@claims) {
+          next unless ref($cl) eq 'HASH';
+          my $cid = defined $cl->{claim_id} ? $cl->{claim_id} : '?';
+          my @arts;
+          if (defined $cl->{doc} && !ref($cl->{doc}) && length $cl->{doc}) {
+            push @arts, ['doc', $cl->{doc}, $cl->{doc_sha256}];
+          }
+          for my $field (qw(inputs outputs)) {
+            my $val = $cl->{$field};
+            if (ref($val) eq 'HASH' && !exists $val->{path} && !exists $val->{file}) {
+              for my $k (sort keys %$val) {
+                my $v = $val->{$k};
+                if (ref($v) eq 'HASH') {
+                  my $sha = $v->{sha256} || $v->{manifest_sha256};
+                  push @arts, [$field, $k, $sha];
+                } else { push @arts, [$field, $k, $v]; }
+              }
+            } elsif (ref($val) eq 'ARRAY') {
+              for my $e (@$val) {
+                if (ref($e) eq 'HASH') {
+                  my $p = $e->{path} || $e->{file};
+                  my $sha = $e->{sha256} || $e->{manifest_sha256};
+                  push @arts, [$field, $p, $sha] if defined $p;
+                } elsif (!ref($e)) { push @arts, [$field, $e, undef]; }
+              }
+            }
+          }
+          for my $field (qw(log prereg)) {
+            my $val = $cl->{$field};
+            next unless defined $val;
+            if (ref($val) eq 'HASH') {
+              my $p = $val->{path} || $val->{file};
+              my $sha = $val->{sha256} || $val->{manifest_sha256} || $cl->{"${field}_sha256"};
+              push @arts, [$field, $p, $sha] if defined $p;
+            } elsif (!ref($val) && length $val) {
+              push @arts, [$field, $val, $cl->{"${field}_sha256"}];
+            }
+          }
+          for my $art (@arts) {
+            my ($label, $rawp, $sha) = @$art;
+            my $p = $rawp;
+            $p = "$root/$p" unless $p =~ m{^/};
+            $manifest_checked++;
+            if (!-e $p) { push @bad11, ['-', "$cid $label missing: " . rel($p)]; next; }
+            next unless defined $sha && !ref($sha) && length $sha;
+            my $actual = -d $p ? dir_manifest_hex($p) : sha256_file_hex($p);
+            push @bad11, ['-', "$cid $label sha256 mismatch: " . rel($p)] if $actual ne $sha;
+          }
+        }
+      }
+    }
+  }
+  if (@bad11) {
+    listing(@bad11);
+    print "    ^ bindings in the manifest no longer match the artifacts on disk;\n      re-run the binding step or restore the bound artifact.\n";
+  } else {
+    printf("    %d bound artifact hash(es) verified\n", $manifest_checked);
+  }
+  print "\n";
+}
+
 # ------------------------------------------------------------------ summary
-printf("=== SUMMARY (%s): %d dangling refs/links, %d untyped strength lines, %d advocacy lines, %d count leads, %d unresolved pointers, %d markers, %d retraction phrases, %d relative dates%s.\n",
+my $msuf = (defined $manifest_path && length $manifest_path)
+  ? sprintf(', %d manifest binding faults', scalar(@bad11)) : '';
+printf("=== SUMMARY (%s): %d dangling refs/links, %d untyped strength lines, %d advocacy lines, %d count leads, %d unresolved pointers, %d markers, %d retraction phrases, %d relative dates%s%s.\n",
   $type, scalar(@bad1), scalar(@bad2), scalar(@bad3), scalar(@bad4), scalar(@bad5), scalar(@bad6), scalar(@bad7), scalar(@bad8),
-  ($type eq 'handoff' ? sprintf(', %d handoff-structure faults', scalar(@bad9)) : ''));
+  ($type eq 'handoff' ? sprintf(', %d handoff-structure faults', scalar(@bad9)) : ''), $msuf);
 print "=== This is a PRE-FILTER. Build the claim ledger (SKILL.md step 2) before writing any verdict.\n";
-exit 0;
+exit(@bad11 ? 1 : 0);
 PERL
 exit $?

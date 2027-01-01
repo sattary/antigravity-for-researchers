@@ -27,9 +27,11 @@
 #
 # ── SETUP: point it at your projects ─────────────────────────────────────────────────
 #
-# Edit the PROJECTS array below (or set DISK_SWEEP_PROJECTS to a colon-separated list).
-# List each git repo separately, including nested ones — a nested repo is invisible to its
-# parent's `git ls-files`, so an unlisted nested repo is simply never swept.
+# Inside a git repo it sweeps that repo's git toplevel. To sweep other repos, set
+# DISK_SWEEP_PROJECTS to a colon-separated list. List each git repo separately, including
+# nested ones — a nested repo is invisible to its parent's `git ls-files`, so an unlisted
+# nested repo is simply never swept. Outside a git repo, set DISK_SWEEP_PROJECTS or
+# DISK_SWEEP_DUPES_ROOT (dupes report only); the script refuses to guess with `pwd`.
 #
 # ── USAGE ────────────────────────────────────────────────────────────────────────────
 #
@@ -42,14 +44,6 @@
 
 set -uo pipefail
 
-# ── FILL THIS IN: the git repos to sweep (absolute paths; list nested repos separately) ──
-PROJECTS=(
-  "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-)
-# Override without editing the file: DISK_SWEEP_PROJECTS="/a:/b" disk-sweep.sh
-if [ -n "${DISK_SWEEP_PROJECTS:-}" ]; then
-  IFS=':' read -ra PROJECTS <<< "$DISK_SWEEP_PROJECTS"
-fi
 # ── THE KEEP-LIST: gitignored, but NOT disposable ────────────────────────────────────
 #
 # An extended regex matched against the repo-relative path. Anything matching is counted and
@@ -118,7 +112,20 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-OPT_IN=""     # sections that run only when explicitly named
+# Resolve repos after option parsing so --help works outside a git repo.
+# Override without editing the file: DISK_SWEEP_PROJECTS="/a:/b" disk-sweep.sh
+PROJECTS=()
+if [ -n "${DISK_SWEEP_PROJECTS:-}" ]; then
+  IFS=':' read -ra PROJECTS <<< "$DISK_SWEEP_PROJECTS"
+else
+  git_root=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  if [ -n "$git_root" ]; then
+    PROJECTS=("$git_root")
+  elif [ -z "$DUPES_ROOT" ]; then
+    echo "disk-sweep.sh: not inside a git repository; set DISK_SWEEP_PROJECTS (colon-separated repos) or DISK_SWEEP_DUPES_ROOT (dupes report only)." >&2
+    exit 2
+  fi
+fi
 
 want() {
   local s="$1"
@@ -126,7 +133,6 @@ want() {
     for o in "${ONLY[@]}"; do [ "$o" = "$s" ] && return 0; done
     return 1
   fi
-  [[ " $OPT_IN " == *" $s "* ]] && return 1
   return 0
 }
 
@@ -139,12 +145,19 @@ remove() {
   local p="$1" label="${2:-}" sz
   [ -e "$p" ] || return 0
   sz=$(size_of "$p")
-  TOTAL=$((TOTAL + sz))
   if [ "$APPLY" = 1 ]; then
-    rm -rf -- "$p" && printf "  deleted  %10s  %s %s\n" "$(human "$sz")" "$p" "$label"
+    if rm -rf -- "$p"; then
+      TOTAL=$((TOTAL + sz))
+      printf "  deleted  %10s  %s %s\n" "$(human "$sz")" "$p" "$label"
+    else
+      echo "  FAILED to delete: $p" >&2
+      return 1
+    fi
   else
+    TOTAL=$((TOTAL + sz))
     printf "  would rm %10s  %s %s\n" "$(human "$sz")" "$p" "$label"
   fi
+  return 0
 }
 
 # sweep_repo <repo> <glob> [find-args...] — ONLY files git calls disposable.
@@ -166,7 +179,9 @@ sweep_repo() {
     if [ -n "$SWEEP_KEEP_RE" ] && printf '%s' "$rel" | grep -qE "$SWEEP_KEEP_RE"; then
       KEPT=$((KEPT+1)); continue
     fi
-    remove "$f"; SWEPT=$((SWEPT+1))
+    if remove "$f"; then
+      SWEPT=$((SWEPT+1))
+    fi
   done < <(git -C "$repo" ls-files -z --others --ignored --exclude-standard -- "$glob" 2>/dev/null)
 }
 

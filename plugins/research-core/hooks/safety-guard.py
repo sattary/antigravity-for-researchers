@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """PreToolUse safety hook for Antigravity research workspaces.
 
-Enforces two invariants:
+Enforces three invariants:
 1. Destructive or bulk-staging shell commands prompt via ``force_ask`` (including
    ``$(...)``, backticks, and ``sh -c`` / ``bash -c`` wrappers).
-2. Edits or shell redirections targeting protected artifacts are blocked via ``deny``.
+2. Edits, shell redirections, or indirect writers targeting protected artifacts
+   are blocked via ``deny``.
+3. Reads of credential files are blocked via ``deny``.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -24,6 +27,15 @@ WRITE_TOOLS = frozenset(
         "write_to_file",
         "replace_file_content",
         "multi_replace_file_content",
+    }
+)
+
+READ_TOOLS = frozenset(
+    {
+        "read_file",
+        "view_file",
+        "view_file_outline",
+        "read_file_content",
     }
 )
 
@@ -57,13 +69,21 @@ XARGS_ARG_FLAGS = frozenset(
 )
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 DOT_SLASH_RE = re.compile(r"^\./*$")
+PYTHON_EXE_RE = re.compile(r"^(?:python(?:\d+(?:\.\d+)*)?|pypy3?)$")
+CREDENTIAL_EXEMPT_SUFFIXES = (".example", ".sample", ".template")
 
 # Fallback regexes used only when shlex cannot parse unbalanced shell quotes.
 FALLBACK_CMD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("rm", re.compile(r"(?:^|[;&|(\s])(?:/\S*/)?rm\s+")),
     ("git reset --hard", re.compile(r"\bgit\s+reset\s+--hard\b")),
     ("git push --force/-f", re.compile(r"\bgit\s+push\b[^\n]*(?:\s-f\b|\s--force(?:-with-lease)?\b)")),
-    ("git add . / ./ / -A / --all", re.compile(r"\bgit\s+add\b[^\n]*(?:\s\./*(?=\s|$|[;&|])|\s-A(?=\s|$|[;&|])|\s--all(?=\s|$|[;&|]))")),
+    (
+        "git add . / ./ / -A / --all / :/",
+        re.compile(r"\bgit\s+add\b[^\n]*(?:\s\./*(?=\s|$|[;&|])|\s-A(?=\s|$|[;&|])|\s--all(?=\s|$|[;&|])|\s:/)"),
+    ),
+    ("git restore", re.compile(r"\bgit\s+restore\b")),
+    ("git checkout -- / .", re.compile(r"\bgit\s+checkout\b[^\n]*(?:\s--\b|\s\.(?=\s|$|[;&|]))")),
+    ("git stash drop/clear", re.compile(r"\bgit\s+stash\s+(?:drop|clear)\b")),
 )
 
 
@@ -149,8 +169,81 @@ def load_protected_patterns(cwd: Path) -> list[str]:
     return patterns
 
 
-def extract_unquoted_redirects(command_line: str) -> list[str]:
-    """Extract target filenames from unquoted ``>`` / ``>>`` shell redirections."""
+def split_unquoted_newlines(command_line: str) -> list[str]:
+    """Split a shell string on unquoted newlines, honoring quotes and continuations."""
+    pieces: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command_line)
+    while i < n:
+        ch = command_line[i]
+        if ch == "\\" and not in_single:
+            if i + 1 < n and command_line[i + 1] == "\n":
+                i += 2
+                continue
+            if i + 1 < n:
+                buf.append(ch)
+                buf.append(command_line[i + 1])
+                i += 2
+                continue
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\n" and not in_single and not in_double:
+            pieces.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    pieces.append("".join(buf))
+    return [piece for piece in pieces if piece.strip()]
+
+
+def _lex_line(line: str) -> list[str]:
+    lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|<>")
+    lexer.whitespace_split = True
+    return list(lexer)
+
+
+def _redirects_from_tokens(tokens: list[str]) -> list[str]:
+    targets: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok in {">", ">>", ">|", "&>", "&>>", "<>"}:
+            if i + 1 < len(tokens):
+                targets.append(tokens[i + 1])
+                i += 2
+                continue
+        elif tok in {">&", ">>&"}:
+            if i + 1 < len(tokens):
+                nxt = tokens[i + 1]
+                if not re.fullmatch(r"\d+|-", nxt):
+                    targets.append(nxt)
+                i += 2
+                continue
+        elif tok in {"<", "<<", "<<<"}:
+            i += 2
+            continue
+        i += 1
+    return targets
+
+
+def _extract_redirects_fallback(command_line: str) -> list[str]:
+    """Fallback extraction used only when shlex cannot parse a line."""
     targets: list[str] = []
     in_single = False
     in_double = False
@@ -174,8 +267,13 @@ def extract_unquoted_redirects(command_line: str) -> list[str]:
             if i < n and command_line[i] in {">", "|"}:
                 i += 1
             if i < n and command_line[i] == "&":
-                # File-descriptor duplication (e.g. 2>&1), not a path write.
                 i += 1
+                start = i
+                while i < n and not command_line[i].isspace() and command_line[i] not in {";", "&", "|", "<", ">"}:
+                    i += 1
+                tok = command_line[start:i]
+                if tok and not re.fullmatch(r"\d+|-", tok):
+                    targets.append(tok)
                 continue
             while i < n and command_line[i].isspace():
                 i += 1
@@ -203,6 +301,19 @@ def extract_unquoted_redirects(command_line: str) -> list[str]:
                     targets.append(tok)
             continue
         i += 1
+    return targets
+
+
+def extract_unquoted_redirects(command_line: str) -> list[str]:
+    """Extract redirect targets after shell quote removal."""
+    targets: list[str] = []
+    for piece in split_unquoted_newlines(command_line):
+        try:
+            tokens = _lex_line(piece)
+        except ValueError:
+            targets.extend(_extract_redirects_fallback(piece))
+            continue
+        targets.extend(_redirects_from_tokens(tokens))
     return targets
 
 
@@ -270,19 +381,21 @@ def extract_command_substitutions(command_line: str) -> list[str]:
 
 
 def split_shell_segments(command_line: str) -> list[list[str]]:
-    """Split a shell command string on unquoted control operators into argv lists."""
-    lexer = shlex.shlex(command_line, posix=True, punctuation_chars=";&|")
-    lexer.whitespace_split = True
-    tokens = list(lexer)
+    """Split a shell command string on unquoted control ops and newlines into argv lists."""
     segments: list[list[str]] = []
     current: list[str] = []
-    for tok in tokens:
-        if tok in {";", "&&", "||", "|", "&", "\n"}:
-            if current:
-                segments.append(current)
-                current = []
-        else:
-            current.append(tok)
+    for piece in split_unquoted_newlines(command_line):
+        tokens = _lex_line(piece)
+        for tok in tokens:
+            if tok in {";", "&&", "||", "|", "&"}:
+                if current:
+                    segments.append(current)
+                    current = []
+            else:
+                current.append(tok)
+        if current:
+            segments.append(current)
+            current = []
     if current:
         segments.append(current)
     return segments
@@ -328,7 +441,7 @@ def strip_env_and_wrappers(argv: list[str]) -> list[str]:
                 expansions += 1
                 continue
             if base == "timeout" and idx < len(argv):
-                idx += 1  # skip <duration>
+                idx += 1
             continue
         break
     return argv[idx:]
@@ -387,6 +500,15 @@ def extract_shell_c_payloads(argv: list[str]) -> list[str]:
     return []
 
 
+def _git_clean_is_dry_run(sub_args: list[str]) -> bool:
+    for arg in sub_args:
+        if arg == "--dry-run":
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:]:
+            return True
+    return False
+
+
 def inspect_segment(argv: list[str]) -> Optional[str]:
     """Return a short hazard label if ``argv`` is destructive or bulk-staging."""
     cmd = strip_env_and_wrappers(argv)
@@ -425,9 +547,15 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
         if sub == "reset" and "--hard" in sub_args:
             return "git reset --hard"
         if sub == "clean":
-            return "git clean"
-        if sub == "checkout" and "--" in sub_args:
-            return "git checkout --"
+            if not _git_clean_is_dry_run(sub_args):
+                return "git clean"
+        if sub == "restore":
+            return "git restore"
+        if sub == "checkout":
+            if "--" in sub_args or any(a in {".", "./"} for a in sub_args):
+                return "git checkout --"
+        if sub == "stash" and sub_args and sub_args[0] in {"drop", "clear"}:
+            return "git stash drop/clear"
         if sub == "push" and any(
             a in {"--force", "--force-with-lease", "--force-if-includes"}
             or a.startswith("--force-with-lease=")
@@ -438,13 +566,223 @@ def inspect_segment(argv: list[str]) -> Optional[str]:
         ):
             return "git push --force/-f"
         if sub == "add" and any(
-            a in {"-A", "--all", "*", "-u", "--update"}
+            a in {"-A", "--all", "*", "-u", "--update", ":/", ":(top)"}
             or (a.startswith("-") and not a.startswith("--") and ("A" in a[1:] or "u" in a[1:]))
             or DOT_SLASH_RE.match(a)
             for a in sub_args
         ):
-            return "git add . / ./ / * / -A / -u"
+            return "git add . / ./ / * / -A / -u / :/"
     return None
+
+
+def _const_path(node: Optional[ast.AST]) -> Optional[str]:
+    if node is None:
+        return None
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Call) and node.args:
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "Path":
+            return _const_path(node.args[0])
+        if isinstance(func, ast.Attribute) and func.attr == "Path":
+            return _const_path(node.args[0])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _const_path(node.left)
+        right = _const_path(node.right)
+        if left is not None and right is not None:
+            return os.path.join(left, right)
+    return None
+
+
+def _call_arg(node: ast.Call, pos: int, names: tuple[str, ...] = ()) -> Optional[ast.AST]:
+    for kw in node.keywords:
+        if kw.arg in names:
+            return kw.value
+    if len(node.args) > pos:
+        return node.args[pos]
+    return None
+
+
+def _mode_is_write(mode_node: Optional[ast.AST]) -> bool:
+    if mode_node is None:
+        return False
+    if isinstance(mode_node, ast.Constant) and isinstance(mode_node.value, str):
+        return any(ch in mode_node.value for ch in ("w", "a", "x", "+"))
+    return True
+
+
+def _analyze_python_code(code: str) -> tuple[list[str], bool]:
+    """Return literal write targets and whether a write target is dynamic."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return _fallback_python_writes(code)
+
+    targets: list[str] = []
+    dynamic = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id == "open":
+            mode = _call_arg(node, 1, ("mode",))
+            if _mode_is_write(mode):
+                target = _const_path(_call_arg(node, 0, ("file", "path")))
+                if target is None:
+                    dynamic = True
+                else:
+                    targets.append(target)
+        elif isinstance(func, ast.Attribute):
+            attr = func.attr
+            if attr == "open" and isinstance(func.value, ast.Name) and func.value.id == "io":
+                mode = _call_arg(node, 1, ("mode",))
+                if _mode_is_write(mode):
+                    target = _const_path(_call_arg(node, 0, ("file", "path")))
+                    if target is None:
+                        dynamic = True
+                    else:
+                        targets.append(target)
+            elif attr == "open":
+                mode = _call_arg(node, 0, ("mode",))
+                if _mode_is_write(mode):
+                    target = _const_path(func.value)
+                    if target is None:
+                        dynamic = True
+                    else:
+                        targets.append(target)
+            elif attr in {"write_text", "write_bytes"}:
+                target = _const_path(func.value)
+                if target is None:
+                    dynamic = True
+                else:
+                    targets.append(target)
+            elif attr in {"to_csv", "to_json", "to_excel", "to_parquet", "savetxt", "save", "savez", "savez_compressed"}:
+                arg = _call_arg(node, 0, ("fname", "path", "file", "filename"))
+                if arg is not None:
+                    target = _const_path(arg)
+                    if target is None:
+                        dynamic = True
+                    else:
+                        targets.append(target)
+            elif attr in {"copy", "copy2", "copyfile", "move", "replace", "rename"} and isinstance(func.value, ast.Name):
+                owner = func.value.id
+                if (owner == "shutil" and attr in {"copy", "copy2", "copyfile", "move"}) or (
+                    owner == "os" and attr in {"replace", "rename"}
+                ):
+                    dst = _call_arg(node, 1)
+                    if dst is not None:
+                        target = _const_path(dst)
+                        if target is None:
+                            dynamic = True
+                        else:
+                            targets.append(target)
+    return targets, dynamic
+
+
+def _fallback_python_writes(code: str) -> tuple[list[str], bool]:
+    targets: list[str] = []
+    patterns = (
+        re.compile(r"""open\(\s*(['"])([^'"]+)\1\s*,\s*(['"])([^'"]*[wax+][^'"]*)\3"""),
+        re.compile(r"""Path\(\s*(['"])([^'"]+)\1\s*\)\.write_(?:text|bytes)\("""),
+        re.compile(r"""shutil\.(?:copy|copy2|copyfile|move)\([^,]+,\s*(['"])([^'"]+)\1"""),
+        re.compile(r"""os\.(?:replace|rename)\([^,]+,\s*(['"])([^'"]+)\1"""),
+    )
+    for pattern in patterns:
+        for match in pattern.finditer(code):
+            targets.append(match.group(2))
+    dynamic = bool(re.search(r"open\s*\(", code)) and not targets
+    return targets, dynamic
+
+
+def _python_c_code(args: list[str]) -> Optional[str]:
+    for i, tok in enumerate(args[:-1]):
+        if tok == "-c":
+            return args[i + 1]
+    return None
+
+
+def _is_sed_inplace(args: list[str]) -> bool:
+    for arg in args:
+        if arg == "--in-place" or arg.startswith("--in-place="):
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and "i" in arg[1:]:
+            return True
+    return False
+
+
+def _sed_file_targets(args: list[str]) -> list[str]:
+    files: list[str] = []
+    have_script = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            files.extend(args[i + 1 :])
+            break
+        if arg in {"-e", "-f", "--expression", "--file"}:
+            have_script = True
+            i += 2
+            continue
+        if arg.startswith("--expression=") or arg.startswith("--file="):
+            have_script = True
+            i += 1
+            continue
+        if arg.startswith("--"):
+            i += 1
+            continue
+        if arg.startswith("-") and arg != "-":
+            if "e" in arg[1:] or "f" in arg[1:]:
+                have_script = True
+                if arg[-1] in "ef":
+                    i += 2
+                    continue
+                i += 1
+                continue
+            i += 1
+            continue
+        if not have_script:
+            have_script = True
+            i += 1
+            continue
+        files.append(arg)
+        i += 1
+    return files
+
+
+def _cp_targets(args: list[str]) -> list[str]:
+    operands: list[str] = []
+    dest_dir: Optional[str] = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            operands.extend(args[i + 1 :])
+            break
+        if arg in {"-t", "--target-directory"} and i + 1 < len(args):
+            dest_dir = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("--target-directory="):
+            dest_dir = arg.split("=", 1)[1]
+            i += 1
+            continue
+        if arg.startswith("-t") and len(arg) > 2:
+            dest_dir = arg[2:]
+            i += 1
+            continue
+        if arg in {"-S", "--suffix"} and i + 1 < len(args):
+            i += 2
+            continue
+        if arg.startswith("-") and arg != "-":
+            i += 1
+            continue
+        operands.append(arg)
+        i += 1
+    if dest_dir is not None:
+        return [dest_dir]
+    if len(operands) >= 2:
+        return [operands[-1]]
+    return []
 
 
 def check_protected_write(target: str, cwd: Path) -> Optional[dict[str, Any]]:
@@ -462,11 +800,98 @@ def check_protected_write(target: str, cwd: Path) -> Optional[dict[str, Any]]:
     return None
 
 
+def _force_ask(reason: str) -> dict[str, Any]:
+    return {"decision": "force_ask", "reason": reason}
+
+
+def check_writer_segment(argv: list[str], cwd: Path) -> Optional[dict[str, Any]]:
+    """Inspect indirect file writers (tee, sed -i, cp, python -c)."""
+    cmd = strip_env_and_wrappers(argv)
+    if not cmd:
+        return None
+    exe = Path(cmd[0]).name
+    args = cmd[1:]
+    targets: list[str] = []
+    dynamic_python = False
+
+    if exe == "tee":
+        for arg in args:
+            if arg == "--":
+                continue
+            if arg.startswith("-") and arg != "-":
+                continue
+            targets.append(arg)
+    elif exe == "sed" and _is_sed_inplace(args):
+        targets.extend(_sed_file_targets(args))
+    elif exe == "cp":
+        targets.extend(_cp_targets(args))
+    elif PYTHON_EXE_RE.match(exe):
+        code = _python_c_code(args)
+        if code is not None:
+            targets, dynamic_python = _analyze_python_code(code)
+
+    for target in targets:
+        if not target:
+            continue
+        decision = check_protected_write(target, cwd)
+        if decision is not None:
+            return decision
+    if dynamic_python and load_protected_patterns(cwd):
+        return _force_ask(
+            "Python inline command writes to a path that cannot be resolved statically "
+            "while protected paths are configured; confirm before executing."
+        )
+    return None
+
+
+def _has_shell_expansion(target: str) -> bool:
+    return "$" in target or "`" in target
+
+
+def is_credential_path(target: str, cwd: Path) -> bool:
+    rel = normalize_rel_path(target, cwd)
+    parts = [part for part in rel.replace("\\", "/").split("/") if part not in {"", "."}]
+    if not parts:
+        return False
+    name = parts[-1]
+    if ".gnupg" in parts[:-1]:
+        return True
+    if name == ".env" or name.startswith(".env."):
+        if not name.endswith(CREDENTIAL_EXEMPT_SUFFIXES):
+            return True
+    if name.endswith(".pem"):
+        return True
+    if re.match(r"^id_(?:ed25519|rsa|ecdsa|dsa)", name):
+        return True
+    if name == ".git-credentials":
+        return True
+    if name.endswith(".netrc"):
+        return True
+    if name.endswith(".agekey"):
+        return True
+    return False
+
+
+def check_credential_read(target: str, cwd: Path) -> Optional[dict[str, Any]]:
+    """Return ``deny`` decision if ``target`` is a credential file."""
+    if not is_credential_path(target, cwd):
+        return None
+    rel = normalize_rel_path(target, cwd)
+    return {
+        "decision": "deny",
+        "reason": f"Blocked read of credential file '{rel}'; do not inspect secrets.",
+    }
+
+
 def check_command(command_line: str, cwd: Optional[Path] = None, _depth: int = 0) -> Optional[dict[str, Any]]:
     """Evaluate a shell command (including redirects and nested subshells)."""
-    # shortcut: arbitrary scripts or cp/tee/sed -i rely on OS sandbox; upgrade to sandbox policy when strict isolation is required.
     if cwd is not None:
         for target in extract_unquoted_redirects(command_line):
+            if _has_shell_expansion(target):
+                return _force_ask(
+                    f"Redirect target '{target}' uses variable expansion and cannot be resolved safely; "
+                    "confirm before executing."
+                )
             decision = check_protected_write(target, cwd)
             if decision is not None:
                 return decision
@@ -482,19 +907,21 @@ def check_command(command_line: str, cwd: Optional[Path] = None, _depth: int = 0
     except ValueError:
         for label, regex in FALLBACK_CMD_PATTERNS:
             if regex.search(command_line):
-                return {
-                    "decision": "force_ask",
-                    "reason": f"Potentially destructive or bulk command ({label}); confirm before executing.",
-                }
+                return _force_ask(
+                    f"Potentially destructive or bulk command ({label}); confirm before executing."
+                )
         return None
 
     for seg in segments:
         hazard = inspect_segment(seg)
         if hazard is not None:
-            return {
-                "decision": "force_ask",
-                "reason": f"Potentially destructive or bulk command ({hazard}); confirm before executing.",
-            }
+            return _force_ask(
+                f"Potentially destructive or bulk command ({hazard}); confirm before executing."
+            )
+        if cwd is not None:
+            writer_decision = check_writer_segment(seg, cwd)
+            if writer_decision is not None:
+                return writer_decision
         if _depth < 3:
             for nested in extract_shell_c_payloads(seg):
                 decision = check_command(nested, cwd=cwd, _depth=_depth + 1)
@@ -518,6 +945,14 @@ def evaluate_hook(payload: dict[str, Any]) -> dict[str, Any]:
         cmd = args.get("CommandLine")
         if isinstance(cmd, str) and cmd:
             decision = check_command(cmd, cwd=cwd)
+            if decision is not None:
+                return decision
+        return {}
+
+    if name in READ_TOOLS:
+        target = extract_target_path(args)
+        if target:
+            decision = check_credential_read(target, cwd)
             if decision is not None:
                 return decision
         return {}

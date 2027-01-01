@@ -29,5 +29,9 @@ python3 <experiments-root>/scripts/run_logged.py \
 ```
 
 2. Inspect figure provenance with `check-figures` (`check_figures.py .`).
-3. Audit the headline before writing prose or changelog notes using `claim-audit`.
-4. Record the passing commit SHA and range of validity (`N`, tolerance, grid size) in `AGENTS.md` or `CHANGELOG.md`; never claim unconditional validity from finite checks.
+3. For empirical or statistical claims, run `statistical-audit` on the design,
+   uncertainty, and multiplicity before writing prose.
+4. Audit the headline before writing prose or changelog notes using `claim-audit`.
+5. Record the passing commit SHA and range of validity (`N`, tolerance, grid
+   size) in `AGENTS.md` or `CHANGELOG.md`. Never claim unconditional validity
+   from finite checks.

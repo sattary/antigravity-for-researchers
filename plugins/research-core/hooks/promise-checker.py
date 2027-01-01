@@ -37,13 +37,14 @@ PROMISE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         "I've recorded",
         "I'll note",
         "I've logged",
-        "noted that",
         "I'll keep that in mind",
         "I've updated",
         "I've added that",
         "saved to memory",
         "I've made a note",
     )
+) + (
+    re.compile(r"\b(?:I|we)\s+(?:have\s+)?noted that\b", re.IGNORECASE),
 )
 
 
@@ -262,14 +263,13 @@ def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:
             last_user_idx = idx
     turn_entries = entries[last_user_idx + 1 :] if last_user_idx >= 0 else entries
 
-    texts: list[str] = []
-    wrote_file = False
+    responses: list[tuple[str, bool]] = []
     for entry in turn_entries:
         if entry.get("type") != "PLANNER_RESPONSE":
             continue
         content = entry.get("content")
-        if isinstance(content, str) and content:
-            texts.append(content)
+        text = content if isinstance(content, str) else ""
+        response_wrote = False
         tool_calls = entry.get("tool_calls")
         if isinstance(tool_calls, list):
             for call in tool_calls:
@@ -277,14 +277,30 @@ def inspect_current_turn(transcript_path: str) -> tuple[Optional[str], bool]:
                     continue
                 name = call.get("name")
                 if name in WRITE_TOOLS or (name == "run_command" and is_mutating_command(call)):
-                    wrote_file = True
+                    response_wrote = True
+        responses.append((text, response_wrote))
 
-    combined = "\n".join(texts)
-    for regex in PROMISE_PATTERNS:
-        match = regex.search(combined)
-        if match:
-            return (match.group(0), wrote_file)
-    return (None, wrote_file)
+    has_write_at_or_after = [False] * len(responses)
+    write_seen = False
+    for idx in range(len(responses) - 1, -1, -1):
+        if responses[idx][1]:
+            write_seen = True
+        has_write_at_or_after[idx] = write_seen
+
+    first_promise: Optional[str] = None
+    for idx, (text, _) in enumerate(responses):
+        for regex in PROMISE_PATTERNS:
+            match = regex.search(text)
+            if not match:
+                continue
+            if first_promise is None:
+                first_promise = match.group(0)
+            if not has_write_at_or_after[idx]:
+                return (match.group(0), False)
+            break
+    if first_promise is not None:
+        return (first_promise, True)
+    return (None, any(wrote for _, wrote in responses))
 
 
 def check_handoff_lint(cwd: Path) -> str:

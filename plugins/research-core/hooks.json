@@ -11,7 +11,7 @@
   "safety-guard": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|read_file|view_file|view_file_outline|read_file_content",
         "hooks": [
           {
             "type": "command",

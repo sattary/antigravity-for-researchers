@@ -121,6 +121,49 @@ def _pick_script(ws: Path, params: dict[str, Any], artifacts: list[str]) -> Path
     return None
 
 
+def _resolve_report_path(ws: Path, raw: str, protected: set[Path]) -> Path:
+    """Validate a report path under ``<ws>/audits`` without overwriting anything."""
+    ws_root = ws.resolve()
+    audits_root = ws_root / "audits"
+    if audits_root.is_symlink():
+        raise ValueError(f"audits directory must not be a symlink: {audits_root}")
+    resolved_audits = audits_root.resolve()
+    if resolved_audits != audits_root:
+        raise ValueError(f"audits directory resolves outside workspace root: {resolved_audits}")
+
+    candidate = Path(os.path.expanduser(raw))
+    if not candidate.is_absolute():
+        candidate = ws_root / candidate
+    resolved = candidate.resolve()
+    if resolved == resolved_audits or resolved_audits not in resolved.parents:
+        raise ValueError(f"report_path must be inside {resolved_audits} (got {resolved})")
+    if candidate.is_symlink() or resolved.is_symlink():
+        raise ValueError(f"report_path must not be a symlink: {resolved}")
+    if resolved in protected:
+        raise ValueError(f"report_path must not overwrite input artifact: {resolved}")
+    if resolved.exists():
+        raise ValueError(f"report_path already exists; refusing to overwrite: {resolved}")
+    return resolved
+
+
+def _write_report_exclusive(out_path: Path, content: str) -> None:
+    """Create a new report file exclusively, refusing existing paths and symlinks."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(out_path, flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except Exception:
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 params: dict[str, Any] = dict(args) if "args" in globals() and isinstance(args, dict) else {}
 claim = str(params.get("claim") or "").strip()
 raw_artifacts = params.get("artifacts")
@@ -135,16 +178,13 @@ model = str(params.get("model") or "pro").strip()
 agent_type = str(params.get("agent_type") or "research").strip()
 report_path_raw = str(params.get("report_path") or "").strip()
 
-ws = _resolve_workspace()
+ws = _resolve_workspace().resolve()
 plugin_root = _resolve_plugin_root(ws, params)
 
 conv_expanded = os.path.expanduser(conventions)
 conv_path = Path(conv_expanded) if Path(conv_expanded).is_absolute() else (ws / conv_expanded)
 out_path: Path | None = None
 if report_path_raw:
-    out_path = Path(os.path.expanduser(report_path_raw))
-    if not out_path.is_absolute():
-        out_path = ws / out_path
     protected_targets = {
         (
             Path(os.path.expanduser(a))
@@ -155,8 +195,7 @@ if report_path_raw:
     }
     if conv_path.is_file():
         protected_targets.add(conv_path.resolve())
-    if out_path.resolve() in protected_targets:
-        raise ValueError(f"report_path must not overwrite input artifact: {out_path}")
+    out_path = _resolve_report_path(ws, report_path_raw, protected_targets)
 
 phase("Pre-filter")
 gate_rc: int | None = None
@@ -252,8 +291,7 @@ for item, norm_v in zip(angle_results, verdicts):
 report_md = "\n".join(lines) + "\n"
 written_report: str | None = None
 if out_path is not None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(report_md, encoding="utf-8")
+    _write_report_exclusive(out_path, report_md)
     written_report = str(out_path)
     log(f"Wrote claim audit report to {written_report}")
 

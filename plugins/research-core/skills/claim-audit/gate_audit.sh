@@ -44,7 +44,7 @@ echo
 # A quantity written in by direct element-assignment is an ASSUMPTION. Any check downstream
 # of it tests the consistency of your own typing, not the mathematics. (BUGS.md sec I.)
 echo "--- [1] HAND-ASSIGNED ELEMENTS (ASSUMED, never 'derived')"
-if grep -nE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*(\[\[[^]]*\]\]|\[[0-9]+[^]]*\]|\[[0-9]+\]\[[0-9]+\])[[:space:]]*=[^=]' "$f"; then
+if grep -nE '^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*((\[\[[^]]*\]\]|\[[^]]*\])|\.[A-Za-z_][A-Za-z0-9_]*)+[[:space:]]*=[^=]' "$f"; then
   echo "    ^ report each as ASSUMED; downstream checks say 'consistent with the"
   echo "      assumption', never 'derived'. If a solve or a recursion should have"
   echo "      produced the value, run the solve instead of typing the answer."
@@ -79,9 +79,9 @@ def extract(src, name):
         closer = OPEN[opener]
         i = m.end()                      # first char inside the bracket
         line_no = src.count("\n", 0, m.start()) + 1
-        # (i) Python/Julia definition:  def gate(label, ok):
-        pre = src[max(0, m.start() - 4):m.start()]
-        if pre.strip().endswith("def"):
+        # (i) Python/Julia definitions: def gate(...), def  gate(...), function gate(...)
+        pre = src[max(0, m.start() - 64):m.start()]
+        if re.search(r'\b(?:def|function)[ \t]+$', pre):
             defs.append(line_no)
             continue
         depth, j = 1, i
@@ -118,7 +118,7 @@ def extract(src, name):
                 body += c
             j += 1
         # (ii) Wolfram/Maple definition:  gate[lbl_, cond_] := ...   (or a plain `=`)
-        after = src[j + 1:j + 4].lstrip()
+        after = src[j + 1:j + 24].lstrip()
         if after.startswith(":=") or (after.startswith("=") and not after.startswith("==")):
             defs.append(line_no)
             continue

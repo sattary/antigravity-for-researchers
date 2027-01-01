@@ -97,8 +97,24 @@ check "[4] fires on the same argument twice" "$TD/same.py" 0 '1 universal-shape 
 check "[1] fires on a Wolfram hand-assigned part" "$TD/hand.wls" 0 'B\[\[3, 4\]\] = -1'
 { printf '%s\n' "$PDEF"
   printf 'T[3,1] = -1.0\n'
+  printf 'A[i] = 2.0\n'
+  printf 'params["x"] = 3\n'
+  printf 'obj.attr = 4\n'
   printf 'gate("b check", ok)\n'; } > "$TD/hand.py"
 check "[1] fires on a python element assignment" "$TD/hand.py" 0 'T\[3,1\] = -1.0'
+check "[1] fires on a subscript hand assignment" "$TD/hand.py" 0 'A\[i\] = 2.0'
+check "[1] fires on a string-key hand assignment" "$TD/hand.py" 0 'params\["x"\] = 3'
+check "[1] fires on an attribute hand assignment" "$TD/hand.py" 0 'obj\.attr = 4'
+
+# --- 8b. definitions with extra whitespace and Julia `function` must be skipped
+{ printf 'def  gate(label, ok):\n    return ok\n'
+  printf 'gate("real check", x == 1)\n'; } > "$TD/defspace.py"
+check "def with two spaces skipped -> 1 check, 1 def" "$TD/defspace.py" 0 'checks parsed +: 1'
+check "def with two spaces skipped as definition" "$TD/defspace.py" 0 'definitions skipped +: 1'
+{ printf 'function gate(label, ok)\n    return ok\nend\n'
+  printf 'gate("real check", x == 1)\n'; } > "$TD/defjulia.jl"
+check "Julia function gate skipped -> 1 check, 1 def" "$TD/defjulia.jl" 0 'checks parsed +: 1'
+check "Julia function gate skipped as definition" "$TD/defjulia.jl" 0 'definitions skipped +: 1'
 
 # --- 9. a custom helper name must work, and its absence must still be loud
 { printf 'def check(label, ok):\n    return ok\n'

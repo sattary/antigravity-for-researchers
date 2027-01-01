@@ -1,0 +1,14 @@
+% afr-schematic: id=demo-flow, width=single, preset=default, caption=Demo schematic
+\documentclass[tikz,border=2mm]{standalone}
+\input{../../../assets/publication-style/afr-schematic.tex}
+\begin{document}
+% Page width: 2 mm margin + 85 mm canvas + 2 mm margin = 89 mm single width.
+% House rules: 1 mm grid, 2 mm margin, orthogonal arrows, semantic node styles.
+% Node roles: afrInput, afrProcess, afrStore, afrBoundary.
+% Connect nodes with afrArrow and orthogonal |- or -| paths.
+% End every TikZ path with the standard TikZ path terminator.
+\begin{tikzpicture}[x=1mm,y=1mm]
+  \pgfpathrectangle{\pgfpoint{0mm}{0mm}}{\pgfpoint{85mm}{50mm}}
+  \pgfusepath{use as bounding box}
+\end{tikzpicture}
+\end{document}

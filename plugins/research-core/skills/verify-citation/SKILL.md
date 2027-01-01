@@ -1,16 +1,17 @@
 ---
 name: verify-citation
-description: Verify one paper exists across Antigravity scientific-literature skills or two web databases before adding a new citation to .tex, .bib, or .md.
+description: Verify one paper deterministically by DOI, arXiv ID, or title with verify_refs.py before adding a new citation to .tex, .bib, or .md.
 ---
 
 # verify-citation
 
-Verify that a paper exists before writing it as a citation.
+Verify that a paper exists and that its metadata and retraction status check out
+before writing it as a citation.
 
 ## When to use
 
-Run before writing any new citation into a `.tex`, `.bib`, or `.md` file. Do not write
-a citation until verification passes.
+Run before writing any new citation into a `.tex`, `.bib`, or `.md` file. Do not
+write a citation until verification passes.
 
 ## Usage
 
@@ -23,35 +24,48 @@ a citation until verification passes.
 ## Steps
 
 **Step 1: Extract the citation.**
-If an argument is given, use it. Otherwise extract every paper reference from the current
-draft or turn (titles, author-year pairs, DOIs, arXiv IDs).
+If an argument is given, use it. Otherwise extract every paper reference from the
+current draft or turn (titles, author-year pairs, DOIs, arXiv IDs).
 
-**Step 2: Verify using Antigravity's `scientific-literature` skills when available.**
-- If the `scientific-literature` plugin skills are loaded (`citation-checker`,
-  `literature-search-openalex`, `literature-search-arxiv`), use them first for authoritative
-  metadata lookup and claim-grounding verification.
-- Otherwise, use `search_web` to query at least **two** independent scholarly sources:
-  - arXiv (`arxiv.org`)
-  - OpenAlex (`api.openalex.org/works?search=...` or web record)
-  - Semantic Scholar (`api.semanticscholar.org/graph/v1/paper/search?query=...`)
-  - CrossRef / DOI resolver (`doi.org`)
+**Step 2: Verify deterministically with `verify_refs.py`.**
+Locate `<lit-root>/scripts/verify_refs.py` under `plugins/research-lit/` and run it
+with the strongest available identifier:
 
-**Step 3: Report verdict.**
+```bash
+python3 <lit-root>/scripts/verify_refs.py --doi 10.xxxx/... --title "..." \
+  --year 2020 --author "First Author" --json --strict
+python3 <lit-root>/scripts/verify_refs.py --arxiv 2101.00001 --json --strict
+python3 <lit-root>/scripts/verify_refs.py --title "Exact Title" --json --strict
+```
 
-| Result | Action |
-|---|---|
-| Found on 2+ sources; title, authors, year match | **VERIFIED** -- write the citation |
-| Found on 1 source with minor title variation | **LIKELY** -- state discrepancy, confirm with user before writing |
-| Found on 0 sources, or title/author mismatch | **UNVERIFIED** -- do NOT write the citation |
+The verifier compares Crossref, OpenAlex, and Semantic Scholar using a 2-of-3
+consensus and detects retractions. It caches per-URL responses under
+`$PLUGIN_DATA/ref-cache` or `~/.cache/afr-ref-cache`; use `--offline` to read
+the cache only, `--no-cache` to bypass it, and `--cache-dir <path>` to override
+the cache location.
 
-For **UNVERIFIED**, report: "I cannot confirm this paper exists. Please provide a DOI or
-arXiv ID." Never invent an alternative or reconstruct citation details from memory.
+**Step 3: Report the deterministic verdict.**
+
+| Status | Meaning | Action |
+|---|---|---|
+| `VERIFIED` | 2+ registries agree on metadata | write the citation |
+| `YEAR_OFF_BY_ONE` | metadata matches except year differs by one | write only after confirming the year; accepted as an ok warning |
+| `FIELD_MISMATCH` | identifier exists but title/author/year disagree | do NOT write; fix metadata or reject |
+| `RETRACTED` | retraction detected in a registry | do NOT cite as valid work |
+| `SINGLE_SOURCE` | only one registry matched | require independent confirmation before writing |
+| `NOT_FOUND` | identifier not found | do NOT write the citation |
+| `NETWORK_ERROR` | lookup failed or offline cache miss | retry online or confirm with the user |
+
+For `NOT_FOUND`, `SINGLE_SOURCE`, or `FIELD_MISMATCH`, report the status and
+detail. Never invent an alternative or reconstruct citation details from memory.
 
 **Step 4: Write verified metadata.**
-Copy exact title, exact authors, year, and DOI / arXiv ID from the verified source.
+Copy exact title, exact authors, year, and DOI / arXiv ID from the verified records,
+using bare DOI form `10.xxxx/...`.
 
 ## Anti-patterns to avoid
 
 - Assuming a paper exists because the title sounds plausible.
 - Mixing authors, years, or venues from different papers ("vibe citing").
 - Marking a citation `VERIFIED` from a single partial search match.
+- Overriding deterministic statuses with an LLM guess.

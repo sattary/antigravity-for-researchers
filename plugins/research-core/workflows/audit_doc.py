@@ -119,6 +119,49 @@ def _resolve_plugin_root(ws: Path, params: dict[str, Any]) -> Path | None:
     return None
 
 
+def _resolve_report_path(ws: Path, raw: str, protected: set[Path]) -> Path:
+    """Validate a report path under ``<ws>/audits`` without overwriting anything."""
+    ws_root = ws.resolve()
+    audits_root = ws_root / "audits"
+    if audits_root.is_symlink():
+        raise ValueError(f"audits directory must not be a symlink: {audits_root}")
+    resolved_audits = audits_root.resolve()
+    if resolved_audits != audits_root:
+        raise ValueError(f"audits directory resolves outside workspace root: {resolved_audits}")
+
+    candidate = Path(os.path.expanduser(raw))
+    if not candidate.is_absolute():
+        candidate = ws_root / candidate
+    resolved = candidate.resolve()
+    if resolved == resolved_audits or resolved_audits not in resolved.parents:
+        raise ValueError(f"report_path must be inside {resolved_audits} (got {resolved})")
+    if candidate.is_symlink() or resolved.is_symlink():
+        raise ValueError(f"report_path must not be a symlink: {resolved}")
+    if resolved in protected:
+        raise ValueError(f"report_path must not overwrite source or conventions: {resolved}")
+    if resolved.exists():
+        raise ValueError(f"report_path already exists; refusing to overwrite: {resolved}")
+    return resolved
+
+
+def _write_report_exclusive(out_path: Path, content: str) -> None:
+    """Create a new report file exclusively, refusing existing paths and symlinks."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(out_path, flags, 0o644)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except Exception:
+        try:
+            out_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def _git_doc_state(ws: Path, doc_path: Path) -> str:
     try:
         rel = doc_path.relative_to(ws).as_posix()
@@ -153,7 +196,7 @@ raw_doc = str(params.get("doc_path") or "").strip()
 if not raw_doc:
     raise ValueError("audit_doc requires 'doc_path' in Args")
 
-ws = _resolve_workspace()
+ws = _resolve_workspace().resolve()
 doc_expanded = os.path.expanduser(raw_doc)
 doc_file = Path(doc_expanded)
 if not doc_file.is_absolute():
@@ -178,14 +221,10 @@ agent_type = str(params.get("agent_type") or "research").strip()
 report_path_raw = str(params.get("report_path") or "").strip()
 out_path: Path | None = None
 if report_path_raw:
-    out_path = Path(os.path.expanduser(report_path_raw))
-    if not out_path.is_absolute():
-        out_path = ws / out_path
     protected = {doc_file.resolve()}
     if conv_path.is_file():
         protected.add(conv_path.resolve())
-    if out_path.resolve() in protected:
-        raise ValueError(f"report_path must not overwrite source or conventions: {out_path}")
+    out_path = _resolve_report_path(ws, report_path_raw, protected)
 plugin_root = _resolve_plugin_root(ws, params)
 
 phase("Lint pre-filter")
@@ -305,8 +344,7 @@ for row in audited_rows:
 report_md = "\n".join(lines) + "\n"
 written_report: str | None = None
 if out_path is not None:
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_text(report_md, encoding="utf-8")
+    _write_report_exclusive(out_path, report_md)
     written_report = str(out_path)
     log(f"Wrote document audit report to {written_report}")
 

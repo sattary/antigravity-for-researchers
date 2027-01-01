@@ -70,61 +70,68 @@ def _detect_entry_packs(base: Path) -> set[str]:
     return found
 
 
-def _inspect_plugins_json(project_dir: Path) -> tuple[dict[str, str], list[str]]:
-    cfg_path = project_dir / ".agents" / "plugins.json"
-    if not cfg_path.is_file():
-        return (
-            _finding(
-                "plugins.json",
-                "FAIL",
-                "missing .agents/plugins.json",
-                "Re-run scripts/bootstrap.sh or create .agents/plugins.json pointing to plugins/.",
-            ),
-            [],
-        )
+def _global_config_path() -> Path:
+    return Path(os.path.expanduser("~/.gemini/config/plugins.json"))
+
+
+def _within_root(base: Path, root: Path) -> bool:
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        base.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _load_plugins_json(path: Path, label: str) -> tuple[dict[str, Any] | None, str | None]:
+    if path.is_symlink() and not path.exists():
+        return None, f"{label} is a broken symlink"
+    if not path.is_file():
+        return None, f"{label} is not a regular file"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
     except Exception as exc:
-        return (
-            _finding(
-                "plugins.json",
-                "FAIL",
-                f"invalid JSON in .agents/plugins.json ({exc})",
-                "Fix JSON syntax in .agents/plugins.json.",
-            ),
-            [],
-        )
+        return None, f"invalid JSON in {label} ({exc})"
+    if not isinstance(data, dict):
+        return None, f"{label} must be a JSON object"
+    return data, None
 
-    entries = data.get("entries") if isinstance(data, dict) else None
+
+def _evaluate_plugins_data(
+    data: dict[str, Any],
+    resolve_root: Path,
+    workspace_root: Path,
+    check_escape: bool,
+    source: str,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "error": None,
+        "escapes": [],
+        "missing": [],
+        "invalid_include_only": False,
+        "unresolved": [],
+        "packs": set(),
+        "has_core": False,
+    }
+    entries = data.get("entries")
     if not isinstance(entries, list) or not entries:
-        return (
-            _finding(
-                "plugins.json",
-                "FAIL",
-                ".agents/plugins.json has no entries list",
-                "Add an entries array pointing to your antigravity-for-researchers plugins/ directory.",
-            ),
-            [],
-        )
-
-    missing_paths: list[str] = []
-    invalid_include_only = False
-    unresolved_packs: list[str] = []
-    active_set: set[str] = set()
-    has_research_core = False
+        result["error"] = f"{source} has no entries list"
+        return result
     for entry in entries:
         if not isinstance(entry, dict):
-            missing_paths.append("<invalid entry>")
+            result["missing"].append("<invalid entry>")
             continue
         if entry.get("enabled", True) is not True:
             continue
         raw_path = entry.get("path")
         if not isinstance(raw_path, str) or not raw_path.strip():
-            missing_paths.append("<invalid entry>")
+            result["missing"].append("<invalid entry>")
             continue
-        base = _resolve_entry_path(raw_path, project_dir)
+        base = _resolve_entry_path(raw_path, resolve_root)
+        if check_escape and not _within_root(base, workspace_root):
+            result["escapes"].append(raw_path)
+            continue
         if not base.exists():
-            missing_paths.append(raw_path)
+            result["missing"].append(raw_path)
             continue
         avail = _detect_entry_packs(base)
         include_only = entry.get("include_only")
@@ -133,32 +140,164 @@ def _inspect_plugins_json(project_dir: Path) -> tuple[dict[str, str], list[str]]
             if not isinstance(include_only, list) or any(
                 not isinstance(p, str) or not p.strip() for p in include_only
             ):
-                invalid_include_only = True
+                result["invalid_include_only"] = True
                 continue
             for raw_pack in include_only:
                 pack = raw_pack.strip()
                 if pack in avail:
-                    active_set.add(pack)
+                    result["packs"].add(pack)
                     if pack == "research-core":
                         entry_has_core = True
-                elif pack not in unresolved_packs:
-                    unresolved_packs.append(pack)
+                elif pack not in result["unresolved"]:
+                    result["unresolved"].append(pack)
         else:
-            active_set.update(avail)
+            result["packs"].update(avail)
             entry_has_core = "research-core" in avail
         if entry_has_core:
             for rc_dir in (base / "research-core", base):
                 if (rc_dir / "plugin.json").is_file() and (rc_dir / "hooks.json").is_file():
-                    has_research_core = True
+                    result["has_core"] = True
+    return result
 
+
+def _validate_prospective(
+    data: dict[str, Any],
+    workspace_root: Path,
+    is_global: bool,
+) -> str | None:
+    resolve_root = Path(os.path.expanduser("~")).resolve() if is_global else workspace_root
+    result = _evaluate_plugins_data(
+        data,
+        resolve_root,
+        workspace_root,
+        not is_global,
+        str(_global_config_path()) if is_global else ".agents/plugins.json",
+    )
+    if result["error"]:
+        return str(result["error"])
+    if result["escapes"]:
+        return f"path escapes workspace root: {', '.join(result['escapes'])}"
+    if result["missing"]:
+        return f"missing entry path(s): {', '.join(result['missing'])}"
+    if result["invalid_include_only"]:
+        return "malformed include_only in plugins.json"
+    if not result["has_core"]:
+        return "no enabled entry resolves research-core/plugin.json and hooks.json"
+    return None
+
+
+def _inspect_plugins_json(project_dir: Path) -> tuple[dict[str, str], list[str]]:
+    root = project_dir.resolve()
+    ws_cfg = project_dir / ".agents" / "plugins.json"
+    global_cfg = _global_config_path()
+    global_root = Path(os.path.expanduser("~")).resolve()
+    ws_present = ws_cfg.exists() or ws_cfg.is_symlink()
+    global_present = global_cfg.exists() or global_cfg.is_symlink()
+
+    ws_data: dict[str, Any] | None = None
+    ws_error: str | None = None
+    if ws_present:
+        ws_data, ws_error = _load_plugins_json(ws_cfg, ".agents/plugins.json")
+    global_data: dict[str, Any] | None = None
+    global_error: str | None = None
+    if global_present:
+        global_data, global_error = _load_plugins_json(global_cfg, str(global_cfg))
+
+    ws_result = (
+        _evaluate_plugins_data(ws_data, root, root, True, ".agents/plugins.json")
+        if ws_data is not None
+        else None
+    )
+    global_result = (
+        _evaluate_plugins_data(global_data, global_root, global_root, False, str(global_cfg))
+        if global_data is not None
+        else None
+    )
+    active_set: set[str] = set()
+    unresolved_packs: list[str] = []
+    invalid_include_only = False
+    has_research_core = False
+    if ws_result is not None:
+        active_set.update(ws_result["packs"])
+        unresolved_packs.extend(ws_result["unresolved"])
+        invalid_include_only = invalid_include_only or ws_result["invalid_include_only"]
+        has_research_core = has_research_core or ws_result["has_core"]
+    if global_result is not None:
+        active_set.update(global_result["packs"])
+        for pack in global_result["unresolved"]:
+            if pack not in unresolved_packs:
+                unresolved_packs.append(pack)
+        invalid_include_only = invalid_include_only or global_result["invalid_include_only"]
+        has_research_core = has_research_core or global_result["has_core"]
     active_packs = _order_packs(active_set)
-    if missing_paths:
+
+    if ws_error:
         return (
             _finding(
                 "plugins.json",
                 "FAIL",
-                f"missing entry path(s): {', '.join(missing_paths)}",
-                "Point .agents/plugins.json entries[].path to an existing plugins/ directory.",
+                ws_error,
+                "Fix JSON syntax in .agents/plugins.json or re-run scripts/bootstrap.sh --vendor.",
+            ),
+            active_packs,
+        )
+    if ws_result is not None and ws_result["error"]:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                str(ws_result["error"]),
+                "Add an entries array pointing to plugins, or re-run scripts/bootstrap.sh.",
+            ),
+            active_packs,
+        )
+    if ws_result is not None and ws_result["escapes"]:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                "entry path escapes workspace root: " + ", ".join(ws_result["escapes"]),
+                "Re-register plugins globally with scripts/bootstrap.sh, or vendor them into the workspace with scripts/bootstrap.sh --vendor.",
+            ),
+            active_packs,
+        )
+    if ws_result is not None and ws_result["missing"]:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                f"missing entry path(s): {', '.join(ws_result['missing'])}",
+                "Point .agents/plugins.json entries[].path to an existing plugins/ directory, or re-run scripts/bootstrap.sh --vendor.",
+            ),
+            active_packs,
+        )
+    if global_error:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                global_error,
+                f"Fix JSON syntax in {global_cfg} or re-run scripts/bootstrap.sh.",
+            ),
+            active_packs,
+        )
+    if global_result is not None and global_result["error"]:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                str(global_result["error"]),
+                f"Add an entries array to {global_cfg} or re-run scripts/bootstrap.sh.",
+            ),
+            active_packs,
+        )
+    if not ws_present and not global_present:
+        return (
+            _finding(
+                "plugins.json",
+                "FAIL",
+                "missing .agents/plugins.json",
+                "Re-run scripts/bootstrap.sh to register plugins globally, or run scripts/bootstrap.sh --vendor for a workspace-local config.",
             ),
             active_packs,
         )
@@ -167,7 +306,7 @@ def _inspect_plugins_json(project_dir: Path) -> tuple[dict[str, str], list[str]]
             _finding(
                 "plugins.json",
                 "FAIL",
-                "invalid include_only list in .agents/plugins.json",
+                "invalid include_only list in plugins.json",
                 "Set include_only to a JSON list of non-empty pack name strings.",
             ),
             active_packs,
@@ -200,11 +339,16 @@ def _inspect_plugins_json(project_dir: Path) -> tuple[dict[str, str], list[str]]
             ),
             active_packs,
         )
+    sources: list[str] = []
+    if ws_result is not None:
+        sources.append(".agents/plugins.json")
+    if global_result is not None:
+        sources.append("~/.gemini/config/plugins.json")
     return (
         _finding(
             "plugins.json",
             "PASS",
-            f".agents/plugins.json active packs: {', '.join(active_packs)}",
+            f"{' + '.join(sources)} active packs: {', '.join(active_packs)}",
         ),
         active_packs,
     )
@@ -234,7 +378,7 @@ def update_packs(
     enable: list[str],
     disable: list[str],
 ) -> tuple[int, dict[str, Any]]:
-    """Enable or disable known packs in ``project_dir/.agents/plugins.json``."""
+    """Enable or disable known packs in the active workspace or global config."""
     req_enable = list(dict.fromkeys(enable))
     req_disable = list(dict.fromkeys(disable))
 
@@ -260,16 +404,41 @@ def update_packs(
             "project_dir": str(root),
             "error": f"{agents_dir} exists and is not a directory",
         }
-    cfg_path = agents_dir / "plugins.json"
-    if cfg_path.exists() and not cfg_path.is_file():
-        return 1, {
-            "ok": False,
-            "project_dir": str(root),
-            "error": f"{cfg_path} exists and is not a regular file",
-        }
-    if not cfg_path.is_file():
+    ws_cfg = agents_dir / "plugins.json"
+    global_root = Path(os.path.expanduser("~")).resolve()
+    global_cfg = _global_config_path()
+
+    if ws_cfg.exists() or ws_cfg.is_symlink():
+        if not ws_cfg.is_file():
+            return 1, {
+                "ok": False,
+                "project_dir": str(root),
+                "error": f"{ws_cfg} exists and is not a regular file",
+            }
+        target = ws_cfg
+        base_root = root
+        is_global = False
+        creating = False
+    elif global_cfg.exists() or global_cfg.is_symlink():
+        if not global_cfg.is_file():
+            return 1, {
+                "ok": False,
+                "project_dir": str(root),
+                "error": f"{global_cfg} exists and is not a regular file",
+            }
+        target = global_cfg
+        base_root = global_root
+        is_global = True
+        creating = False
+    else:
         if req_disable:
             return 1, {"ok": False, "project_dir": str(root), "error": "missing .agents/plugins.json"}
+        target = global_cfg
+        base_root = global_root
+        is_global = True
+        creating = True
+
+    if creating:
         plugins_parent = PLUGIN_ROOT.parent
         desired = _order_packs({"research-core", *req_enable})
         missing = [p for p in desired if not (plugins_parent / p / "plugin.json").is_file()]
@@ -279,35 +448,41 @@ def update_packs(
                 "project_dir": str(root),
                 "error": f"pack(s) missing under {plugins_parent}: {', '.join(missing)}",
             }
+        updated = {"entries": [{"path": str(plugins_parent), "include_only": desired}]}
+        validation_error = _validate_prospective(updated, root, is_global)
+        if validation_error:
+            return 1, {"ok": False, "project_dir": str(root), "error": validation_error}
         try:
-            agents_dir.mkdir(parents=True, exist_ok=True)
-            _atomic_write_json(cfg_path, {"entries": [{"path": str(plugins_parent), "include_only": desired}]})
+            target.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_json(target, updated)
         except OSError as exc:
             return 1, {
                 "ok": False,
                 "project_dir": str(root),
-                "error": f"failed writing .agents/plugins.json ({exc})",
+                "error": f"failed writing {target} ({exc})",
             }
+        finding, active_packs = _inspect_plugins_json(root)
         return 0, {
             "ok": True,
             "project_dir": str(root),
-            "plugins_json": str(cfg_path),
+            "plugins_json": str(target),
             "changed": True,
-            "active_packs": desired,
+            "active_packs": active_packs or desired,
         }
 
+    label = str(global_cfg) if is_global else ".agents/plugins.json"
     try:
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        data = json.loads(target.read_text(encoding="utf-8"))
     except Exception as exc:
         return 1, {
             "ok": False,
             "project_dir": str(root),
-            "error": f"invalid JSON in .agents/plugins.json ({exc})",
+            "error": f"invalid JSON in {label} ({exc})",
         }
 
     entries = data.get("entries") if isinstance(data, dict) else None
     if not isinstance(entries, list) or not entries:
-        return 1, {"ok": False, "project_dir": str(root), "error": ".agents/plugins.json has no entries list"}
+        return 1, {"ok": False, "project_dir": str(root), "error": f"{label} has no entries list"}
 
     for entry in entries:
         if not isinstance(entry, dict) or entry.get("enabled", True) is not True:
@@ -317,7 +492,7 @@ def update_packs(
             return 1, {
                 "ok": False,
                 "project_dir": str(root),
-                "error": "malformed include_only in .agents/plugins.json",
+                "error": f"malformed include_only in {label}",
             }
 
     updated = json.loads(json.dumps(data))
@@ -330,7 +505,7 @@ def update_packs(
             raw_path = entry.get("path")
             if not isinstance(raw_path, str) or not raw_path.strip():
                 continue
-            base = _resolve_entry_path(raw_path, root)
+            base = _resolve_entry_path(raw_path, base_root)
             avail = _detect_entry_packs(base)
             if pack not in avail:
                 continue
@@ -342,7 +517,7 @@ def update_packs(
             return 1, {
                 "ok": False,
                 "project_dir": str(root),
-                "error": f"pack '{pack}' not found under any enabled or single-plugin entry path in .agents/plugins.json",
+                "error": f"pack '{pack}' not found under any enabled or single-plugin entry path in {label}",
             }
         if matching:
             already = any(
@@ -360,7 +535,7 @@ def update_packs(
                 return 1, {
                     "ok": False,
                     "project_dir": str(root),
-                    "error": "malformed include_only in .agents/plugins.json",
+                    "error": f"malformed include_only in {label}",
                 }
             e["enabled"] = True
             if isinstance(inc, list) and pack not in inc:
@@ -378,7 +553,7 @@ def update_packs(
                 raw_path = entry.get("path")
                 if not isinstance(raw_path, str) or not raw_path.strip():
                     continue
-                base = _resolve_entry_path(raw_path, root)
+                base = _resolve_entry_path(raw_path, base_root)
                 avail = _detect_entry_packs(base)
                 if pack in avail:
                     if (base / "plugin.json").is_file():
@@ -386,22 +561,31 @@ def update_packs(
                     else:
                         entry["include_only"] = _order_packs(avail - {pack})
 
+    validation_error = _validate_prospective(updated, root, is_global)
+    if validation_error:
+        return 1, {
+            "ok": False,
+            "project_dir": str(root),
+            "plugins_json": str(target),
+            "error": validation_error,
+        }
+
     changed = updated != data
     if changed:
         try:
-            _atomic_write_json(cfg_path, updated)
+            _atomic_write_json(target, updated)
         except OSError as exc:
             return 1, {
                 "ok": False,
                 "project_dir": str(root),
-                "error": f"failed writing .agents/plugins.json ({exc})",
+                "error": f"failed writing {target} ({exc})",
             }
     plugins_finding, active_packs = _inspect_plugins_json(root)
     if plugins_finding["status"] == "FAIL":
         return 1, {
             "ok": False,
             "project_dir": str(root),
-            "plugins_json": str(cfg_path),
+            "plugins_json": str(target),
             "changed": changed,
             "active_packs": active_packs,
             "error": plugins_finding["detail"],
@@ -409,11 +593,10 @@ def update_packs(
     return 0, {
         "ok": True,
         "project_dir": str(root),
-        "plugins_json": str(cfg_path),
+        "plugins_json": str(target),
         "changed": changed,
         "active_packs": active_packs,
     }
-
 
 def check_agents_md(project_dir: Path) -> dict[str, str]:
     agents = project_dir / "AGENTS.md"
