@@ -1,6 +1,7 @@
 ---
 name: safe-commit
-description: Stage explicit file paths and commit on a feature/research branch with concise imperative messages. Never bulk-stage (git add .) or commit directly to main/master.
+description: Stage explicit file paths and commit on a research or feature branch.
+disable-model-invocation: true
 ---
 
 # safe-commit

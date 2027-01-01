@@ -1,6 +1,6 @@
 ---
 name: check-figures
-description: Check LaTeX graphic targets (includegraphics/includesvg) against figure map and run ledger for missing files, hash mismatches, stale inputs, and unresolved macros.
+description: Verify LaTeX includegraphics/includesvg targets against figure-map.tsv and runs/ledger.jsonl for missing, stale, hash-mismatched, or unresolved figures. Use before citing or compiling.
 ---
 
 # check-figures: verify every plot comes from current code

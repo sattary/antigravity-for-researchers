@@ -113,12 +113,45 @@ class PluginSchemaTests(unittest.TestCase):
             m_desc = re.search(r"(?m)^description:\s*(.+)$", header)
             self.assertIsNotNone(m_desc, str(skill_md))
             self.assertLessEqual(len(m_desc.group(1).strip()), 200, str(skill_md))
+            m_dmi = re.search(r"(?m)^disable-model-invocation:\s*(\S+)\s*$", header)
+            if m_dmi:
+                self.assertIn(m_dmi.group(1), ("true", "false"), str(skill_md))
             body = "\n".join(lines[closing[0] + 1 :])
             for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", body):
                 if lk.startswith(("http://", "https://", "#")):
                     continue
                 target = (skill_md.parent / lk.split("#")[0]).resolve()
                 self.assertTrue(target.exists(), f"Broken link {lk} in {skill_md}")
+            refs_dir = skill_md.parent / "references"
+            if refs_dir.is_dir():
+                for ref_md in sorted(refs_dir.glob("*.md")):
+                    ref_body = ref_md.read_text(encoding="utf-8")
+                    for lk in re.findall(r"\[[^\]]+\]\(([^)]+)\)", ref_body):
+                        if lk.startswith(("http://", "https://", "#")):
+                            continue
+                        target = (ref_md.parent / lk.split("#")[0]).resolve()
+                        self.assertTrue(target.exists(), f"Broken link {lk} in {ref_md}")
+
+        expected_manual = {
+            "apply-pipeline",
+            "cross-validate",
+            "ingest-paper",
+            "manuscript-writing",
+            "overleaf-sync",
+            "peer-review-rebuttal",
+            "round-planner",
+            "safe-commit",
+            "write-pipeline",
+        }
+        actual_manual = {
+            skill_md.parent.name
+            for skill_md in core_skills + exp_skills + lit_skills
+            if re.search(
+                r"(?m)^disable-model-invocation:\s*true\s*$",
+                skill_md.read_text(encoding="utf-8").split("---", 2)[1],
+            )
+        }
+        self.assertEqual(actual_manual, expected_manual)
 
         readme = REPO_ROOT / "README.md"
         readme_text = readme.read_text(encoding="utf-8")

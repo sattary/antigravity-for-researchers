@@ -1,147 +1,64 @@
 ---
 name: statistical-audit
-description: Audit design, uncertainty, multiplicity, and robustness before empirical claims.
+description: Audit estimand, design, leakage, uncertainty, multiplicity, and robustness before empirical claims. Use before confirmatory runs, after experiments, or before manuscript/rebuttal statistics.
 ---
 
 # statistical-audit: empirical rigor before prose
 
-Use this skill whenever a claim depends on data, a model, a benchmark, or a
-significance test. Audit the design and analysis first, then write prose.
-This skill is required before any empirical headline enters a manuscript,
-brief, or response letter.
-
-## When to invoke
-
-- Before collecting or simulating data for a confirmatory claim.
-- After an experiment runs and before `claim-audit` turns output into a
-  headline.
-- When a reviewer questions a p-value, confidence interval, benchmark
-  comparison, or ablation.
-- When a result looks too clean, too strong, or sensitive to seeds.
-- When planning a preregistration. Start from
-  [templates/preregistration.md](./templates/preregistration.md).
+Run before any data, model, benchmark, or significance-test claim enters a brief, manuscript, or rebuttal. For ML/Bayesian checks, preregistration workflow, or EQUATOR reporting checklists (`PRISMA 2020`, `CONSORT`, `STROBE`), also read [references/checklists.md](./references/checklists.md).
 
 ## Audit workflow
 
-### 1. State the estimand and claim
+### 1. State the estimand and plan status
 
-Write one sentence per claim that names the population or dataset, the
-treatment or variable, the comparison, the outcome, and the direction. A
-claim that cannot be stated this way is not ready for a test.
+Write one sentence per claim naming population/dataset, variable/treatment, comparison, outcome, and direction. Label each analysis **confirmatory** (planned before inspecting outcomes) or **exploratory** (post hoc) and keep exploratory results labeled as exploratory.
 
-Record whether the analysis is confirmatory (planned) or exploratory
-(post hoc). Do not present exploratory results as confirmatory.
+### 2. Audit design, leakage, and controls
 
-### 2. Audit design and data integrity
+- Record sample size, sampling rule, exclusion rule, stopping rule, and missing-data mechanism.
+- Verify train, validation, and test splits are strictly disjoint; check for target leakage, duplicate records, and preprocessing fit on test data.
+- Record all random seeds, run multi-seed sweeps for stochastic methods, and report center plus spread across seeds (never a single cherry-picked seed).
+- Include negative controls (shuffled-label or null baselines) proving the pipeline can fail; disclose every failed seed, outlier, or control.
 
-- Record sample size, sampling rule, exclusion rule, and stopping rule.
-- For predictive models, verify train, validation, and test splits are
-  disjoint. Check for target leakage, duplicate rows, and preprocessing
-  fit on test data.
-- Record every random seed and rerun with several seeds when results are
-  stochastic. Report mean and spread across seeds.
-- Use negative controls and shuffled-label or null baselines to prove the
-  evaluation can fail.
-- Check missing data handling and whether missingness is informative.
+### 3. Quantify effects, uncertainty, power, and units
 
-### 3. Report estimates with uncertainty
-
-Report an effect size with an interval, not a bare p-value. State the
-estimator, sample size, interval method (analytic, bootstrap, or
-posterior), and confidence level. For every test, record the null, the
-alternative, the test statistic, degrees of freedom or resampling scheme,
-and the exact p-value or Bayes factor. Check test assumptions or use a
-robust alternative.
+- Report effect size with an uncertainty interval (analytic, bootstrap, or posterior) alongside estimator, sample size, interval method, and confidence level rather than a bare p-value.
+- For every hypothesis test, record null, alternative, test statistic, degrees of freedom or resampling scheme, exact p-value or Bayes factor, and assumption checks.
+- Record statistical power or target interval precision with minimum detectable effect (MDE) before confirmatory runs.
+- Assert physical units, normalization constants, and dimensional consistency in code before interpreting slopes or effect sizes.
+- Reserve "significant" for statistical significance with stated decision rule, noting when an interval still spans practically negligible or harmful values.
 
 ### 4. Account for multiplicity
 
-List every comparison, metric, dataset, and subgroup examined. Separate
-pre-specified tests from exploratory scans. When multiple confirmatory
-tests exist, pre-specify the correction (Bonferroni, Holm, or false
-discovery rate) or explain why one primary endpoint stands alone. Never
-report only the best of many unrecorded comparisons.
+Enumerate every comparison, metric, dataset, and subgroup examined. Separate pre-specified tests from exploratory scans; apply a pre-specified correction (Bonferroni, Holm, or FDR) for multiple confirmatory tests or justify a single primary endpoint.
 
-### 5. Audit machine learning and Bayesian claims
+### 5. Stress-test robustness
 
-- Compare against strong, tuned baselines on identical splits and compute
-  budget. Report uncertainty across seeds or folds, not one lucky run.
-- Use nested cross-validation when hyperparameters are tuned. Never tune on
-  the final test set.
-- Report proper scoring metrics, calibration, and confusion behavior when
-  decisions depend on probabilities.
-- For Bayesian results, state priors, check prior sensitivity, and report
-  posterior intervals with diagnostics such as convergence and effective
-  sample size.
-- Run ablations that isolate the claimed mechanism. An ablation that only
-  removes a component without retuning may overstate its importance.
+Run at least one sensitivity check when feasible (alternative reasonable model or preprocessing, seed sweep, outlier sensitivity, subgroup check, or negative control). Record every deviation from the original plan and label deviated analyses exploratory.
 
-### 6. Stress-test robustness
+### 6. Complete the reporting contract
 
-Plan and run at least one of these when feasible: alternative reasonable
-model, alternative preprocessing, seed sweep, outlier sensitivity,
-subgroup check, or negative control. Report what failed or weakened the
-claim. Record any deviation from the preregistration or analysis plan and
-label it as exploratory.
-
-### 6b. Power, units, and reporting checklists
-
-- Record statistical power or target interval precision alongside the
-  minimum detectable effect before confirmatory runs.
-- Assert physical units, normalization constants, and dimensional
-  consistency in code before interpreting effect sizes or slopes.
-- Match the study type to its EQUATOR reporting checklist when applicable
-  (`PRISMA 2020` for systematic reviews, `CONSORT` for randomized trials,
-  `STROBE` for observational studies) and report missing items explicitly.
-
-### 7. Fill the reporting contract
-
-For each claim, record this row in the project brief or audit report:
+Every audited empirical claim requires a completed row (verified before prose):
 
 | Field | Required content |
 |---|---|
-| Claim id | Matches `claim-audit` table |
-| Design | Data, split, n, seeds, stopping rule |
-| Estimator | Statistic or model and its assumptions |
-| Uncertainty | Interval and level, spread across seeds |
-| Multiplicity | Planned family and correction or exploratory label |
-| Robustness | Checks run and what they showed |
+| Claim id | Matches `claim-audit` row |
+| Design | Data, split, `n`, seeds, stopping rule |
+| Estimator | Statistic or model and assumptions |
+| Uncertainty | Effect size, interval + level, seed spread |
+| Multiplicity | Planned family + correction, or exploratory tag |
+| Robustness | Checks run and observed sensitivity |
 | Verdict | Supported, weakened, or unsupported at stated scope |
-
-## Preregistration before confirmatory data
-
-Use [templates/preregistration.md](./templates/preregistration.md) to fix
-the hypothesis, primary outcome, design, analysis, exclusions, and
-stopping rule before running the confirmatory experiment. After the run,
-append a deviations section with each change and its reason. Never edit the
-original plan to match the result.
-
-## Forbidden
-
-- Reporting a p-value without the test, null, sample size, and test family.
-- Turning an exploratory comparison into a confirmatory claim.
-- Tuning on the test set or leaking future information into features.
-- Reporting a single seed as if it were the expected result.
-- Dropping failed seeds, outliers, or negative controls without disclosure.
-- Claiming a model works from accuracy alone on imbalanced data.
-- Saying an effect is "significant" when only statistical significance is
-  meant, or when the interval spans meaningful harm.
 
 ## Report shape
 
 ```text
-Claim: <id and sentence>
+Claim: <id and one-sentence estimand>
 Plan status: confirmatory / exploratory / preregistered
-Design: <data, n, splits, seeds>
-Estimate: <effect size> <interval>
+Design: <data, n, splits, seeds, leakage check>
+Estimate: <effect size> <interval> (power/MDE: <value or n/a>, units verified: yes/no)
 Tests: <family, correction, exact p or posterior>
-Robustness: <checks and result>
+Robustness: <checks and outcome>
 Verdict: supported / weakened / unsupported at <scope>
 Deviations: <list or none>
 ```
-
-## Related
-
-- `experiment-gate` for physical, mathematical, or convergence invariants.
-- `claim-audit` before empirical claims enter prose.
-- `manuscript-writing` for reporting results in a paper.
-- `peer-review-rebuttal` when reviewers challenge statistical choices.

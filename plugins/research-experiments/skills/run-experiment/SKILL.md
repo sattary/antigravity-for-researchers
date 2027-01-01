@@ -1,6 +1,6 @@
 ---
 name: run-experiment
-description: Execute simulations or benchmarks via run_logged.py with pre/post git state, environment metadata, seeds, logs, input/output hashes, and strict --find checks.
+description: Execute simulations or benchmarks via run_logged.py with git state, seeds, input/output hashes, logs, and strict --find checks. Use for any cited numerical run or HPC job.
 ---
 
 # run-experiment: provenance-tracked numerical runs

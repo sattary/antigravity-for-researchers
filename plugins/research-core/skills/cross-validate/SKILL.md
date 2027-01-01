@@ -1,6 +1,7 @@
 ---
 name: cross-validate
-description: Format a result, derivation, or numerical value for proactive second-opinion verification by an external model CLI or fresh isolated subagent.
+description: Format a derivation or numerical claim for independent second-opinion verification.
+disable-model-invocation: true
 ---
 
 # cross-validate

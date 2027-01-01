@@ -1,6 +1,7 @@
 ---
 name: ingest-paper
-description: Verify one paper by DOI, arXiv ID, or PDF, append a deduplicated BibTeX entry, and distill notation and equations into workbook.tex.
+description: Verify one paper, append a deduplicated BibTeX entry, and distill convention-matched notes.
+disable-model-invocation: true
 ---
 
 # ingest-paper: verify metadata and record convention-matched notes

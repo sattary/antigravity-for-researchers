@@ -1,6 +1,6 @@
 ---
 name: claim-audit
-description: Audit what a passing script actually established via computed-object ledger, weakest-statement rewrite, and isolated read-only subagent. Run after tests pass and before writing prose or commits.
+description: Audit what a passing script established via computed-object ledger, weakest-statement rewrite, and isolated reader. Use after tests pass and before prose, summaries, or commits.
 ---
 
 # claim-audit: be the first hostile reader of your own result

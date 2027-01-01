@@ -1,6 +1,6 @@
 ---
 name: sync-brief
-description: Propagate settled results, corrections, or completed sections from workbook.tex to brief.tex without copying derivations.
+description: Propagate settled results, formula corrections, or completed sections from workbook.tex to brief.tex without copying derivations. Use after load-bearing workbook changes.
 ---
 
 # sync-brief

@@ -1,6 +1,6 @@
 ---
 name: audit-citations
-description: Audit an entire LaTeX/BibTeX manuscript offline with check_bib.py, verify metadata and retractions deterministically with verify_refs.py, then audit claim grounding via audit_citations.py.
+description: Audit all manuscript citations with check_bib.py, verify_refs.py (metadata + retractions), and audit_citations.py claim grounding. Use before submission or major draft revisions.
 ---
 
 # audit-citations: deterministic metadata checks and claim grounding

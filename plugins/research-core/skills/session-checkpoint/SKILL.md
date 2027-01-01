@@ -1,6 +1,6 @@
 ---
 name: session-checkpoint
-description: Update AGENTS.md Current status, next-session-prompts.md, and .agents/snapshots/ (plus handoff lint if present) before running /compact or ending a session.
+description: Snapshot AGENTS.md Current status, next-session-prompts.md, and .agents/snapshots/ (plus handoff lint). Use before /compact, session end, or when context-checkpoint fires.
 ---
 
 # session-checkpoint

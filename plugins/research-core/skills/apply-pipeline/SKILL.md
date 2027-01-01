@@ -1,6 +1,7 @@
 ---
 name: apply-pipeline
-description: Edit source code to match a Pipeline/ doc or audit report with risk gating and control re-runs. Use only when the user explicitly asks to update code from a pipeline doc.
+description: Edit source code to match a Pipeline/ doc or audit report with risk gating and control checks.
+disable-model-invocation: true
 ---
 
 # apply-pipeline: turn a pipeline or audit into code edits

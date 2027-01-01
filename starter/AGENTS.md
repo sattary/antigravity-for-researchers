@@ -1,209 +1,134 @@
-# AGENTS.md — [Project Name]
+# AGENTS.md - [Project Name]
 
 <!--
-INSTRUCTIONS FOR FILLING THIS IN:
-- Fill in every section. Do not leave placeholders.
-- Keep it to one screenful per section and well under 24 KB (Antigravity's per-file rule cap).
-- Update "Current status" and "Open" via session-checkpoint before /compact or ending a session.
-- Move finished items out of "Open" into next-session-prompts.md (DONE log).
-- Do NOT use this file as a logbook. It is a current-state snapshot.
+Current-state snapshot, not a logbook. Fill every bracketed field, keep under 24 KB,
+update "Current status" via session-checkpoint before /compact, and move finished
+items into next-session-prompts.md (DONE log).
 -->
 
 ## Goal
 
-[One paragraph: what is this project, what is the mathematical or scientific object,
-and what open question are you working toward?]
+[One paragraph: the mathematical or scientific object and the open question.]
 
 ## Files
 
-- **brief.tex** -- short (20-30 pp) self-contained reference; READ FIRST in every new session.
-  Contains current results, key formulas, open questions. No derivations.
-- **workbook.tex** -- full working record: every proof, derivation, failed attempt, and
-  discussion in complete detail. Not a paper draft; a research journal in LaTeX.
-  Too large to read in full: use grep or targeted line-range reads by `\label`.
-- **next-session-prompts.md** -- task log. Top section = next task; bottom = DONE log.
-- **BUGS.md** -- recurring-mistake registry. **READ IT BEFORE WRITING OR EDITING ANY CODE.**
-  One `symptom -> cause -> guard` entry per class of mistake; full stories live in `workbook.tex` / `CHANGELOG.md`.
-- **numerics/** -- computation scripts. `README.md` inside explains each file.
-- **audits/** -- document evaluation reports from `doc-audit`. Evaluations, never canonical
-  truth: nothing downstream may cite an audit as evidence. Delete this line if unused.
-- **.agents/protected-paths.txt** -- glob patterns blocked from accidental edits by the
-  `safety-guard` PreToolUse hook (cached ground-truth data, validated states).
-- **bigPicture.tex / strategy-map.md / CHANGELOG.md** -- optional big-project files (overview,
-  route plan, and dated result log). Delete this line if unused.
-- **handoff/** -- mailbox shared with a second agent (`INBOX.md` is the ONLY file read at
-  session start). Delete this line and the Handover section below if only one agent works here.
+- **brief.tex** - short (20-30 pp) self-contained result reference; read first in every session.
+- **workbook.tex** - full derivation journal; read via grep or targeted `\label` line ranges.
+- **next-session-prompts.md** - top section = next task; bottom = dated DONE log.
+- **BUGS.md** - recurring-mistake registry (`symptom -> cause -> guard`); read before editing code. Full stories live in `workbook.tex` / `CHANGELOG.md`.
+- **numerics/** - computation scripts; see `numerics/README.md` for each file.
+- **audits/** - `doc-audit` reports (evaluations only, never cited downstream as evidence).
+- **.agents/protected-paths.txt** - globs blocked from edits by `safety-guard`.
+- **bigPicture.tex / strategy-map.md / CHANGELOG.md** - overview, ordered route plan, and dated result log.
+- **handoff/** - multi-agent mailbox (`handoff/INBOX.md` is the only file read at session start).
 
-## Handover to the other agent (ONLY if a second agent also works here)
+## Handover to the other agent
 
-**Before anything else, read `handoff/INBOX.md`** (~15 lines, one row per thread).
-Open a message only if its row is `OPEN` and addressed to you.
-
-- **Write the body to a file, then use the helper (never hand-edit the index):**
-  `bash handoff/hx.sh new <to> "<subject>" -b <bodyfile>`, `reply <id> -b <bodyfile>`,
-  `close <id|slug>`. A body is mandatory and unknown arguments fail.
-- **Run `bash handoff/hx.sh lint` before finishing.** It checks placeholders, minimum
-  length, and the line cap (`MAXLINES` in `hx.sh`).
-- **Identities carry the model** (`antigravity (Gemini)`, `claude (Claude)`, `codex (Codex)`) --
-  `hx.sh` fills it in from the variables at its top.
-- **Never edit the other agent's message.** Reply instead.
-- **State what your checks do NOT cover.** Every gate needs an explicit scope clause.
-- One writer at a time: commit before handing over. Full protocol: `handoff/README.md`.
+Read `handoff/INBOX.md` first; open a message only if its row is `OPEN` and addressed to you.
+Full protocol: `handoff/README.md`. Write message bodies to a file, dispatch via
+`bash handoff/hx.sh new|reply|close` (`-b <bodyfile>`), run `bash handoff/hx.sh lint` before
+finishing, reply instead of editing the other agent's message, state uncovered check scope in
+every gate, and commit before handing over.
 
 ## Conventions
 
-- [e.g., $\theta_0$ is the amplitude in radians; $T_0 = 2\pi\sqrt{\ell/g}$ is the small-amplitude period.]
-- [e.g., $K(k)$ uses modulus $k = \sin(\theta_0/2)$.]
-- [Add your project conventions here.]
+- [e.g., $\theta_0$ is amplitude in radians; $T_0 = 2\pi\sqrt{\ell/g}$ is the small-amplitude period.]
+- [Add project conventions, signs, and normalizations here.]
 
 ## Current status
 
 **Last result (DATE):** [what was computed or proved]
 
 **Established:**
-- [bullet list of what is rigorous and complete]
+- [rigorous and complete results]
 
 **Open:**
-- [bullet list of what is pending, ranked by priority]
+- [pending work, ranked by priority]
 
-**Next step:** [the single most important thing to do next]
+**Next step:** [single highest-priority next action]
 
-## Chat math and KaTeX rules (IMPORTANT)
+## Recurring mistakes: BUGS.md
 
-Antigravity renders LaTeX math in chat via KaTeX, but `\tag{...}` and `\tag*{...}` crash
-the chat renderer (`KaTeX parse error: \tag works only in display equations`).
-- Never emit `\tag{...}` or `\tag*{...}` in chat replies or markdown artifacts.
-- Label display equations with `\qquad (N)` inside math or `(N)` in plain text outside the math block.
-- In terminal/plain-text contexts, clean Unicode (`ξ`, `μ`, `σ`, `Γ`, `ζ`, `→`, `≈`, `≤`) is fine.
+Read `BUGS.md` before writing or editing code; confirm the change does not repeat any recorded
+failure. Add new bug classes (`symptom -> cause -> guard`) in the same turn you fix them.
+- **Discordant diagnostics:** if two diagnostics in one run disagree, debug the diagnostics before trusting the science; state which one you distrusted and why.
+- **Non-vacuous controls:** state what a passing control could have detected; if nothing, mark it **vacuous**.
 
-## Recurring mistakes: BUGS.md (NON-NEGOTIABLE)
+## Simple-case gate
 
-**Before writing or editing any code, read `BUGS.md`** and confirm your change does not
-repeat a mistake in it. When a new class of bug bites, add it there (`symptom -> cause -> guard`)
-in the same turn you fix it, and never duplicate a rule that already lives here or in a skill.
+Before increasing order, weight, depth, rank, dimension, or free parameters on any proposed
+mechanism, proof strategy, ansatz, or identity, make the exact proposal pass on the **simplest
+admissible nondegenerate case** (`simple-case-gate`). On failure, preserve the first exact
+residual, stop escalating, and diagnose or narrow on that case. Passing the base case licenses
+only the next test, not the general claim.
 
-Two standing diagnostic rules from `BUGS.md`:
-- **If two diagnostics in one run disagree, the bug is in a diagnostic** -- not in the science.
-  State which one you distrusted and why.
-- **A control that cannot fail is worse than no control.** Before calling a control passed,
-  state what it could have detected; if the answer is "nothing", call it **vacuous**.
+## Research-claim discipline
 
-## Simple-case gate (NON-NEGOTIABLE)
+Tag every headline claim with one of these eight statuses (coarser `brief.tex` summary tags:
+`ESTABLISHED` / `CONJECTURED` / `OPEN`):
 
-For every proposed mechanism, proof strategy, ansatz, recursion, or claimed-universal
-identity: identify the **simplest admissible nondegenerate case** and make the exact
-proposal pass there **before** increasing order, weight, depth, rank, dimension, or free
-parameters.
+`definition` | `exact identity` | `proved theorem` | `conditional theorem` |
+`finite verification` | `numerical evidence` | `conjecture` | `obstruction`
 
-If it genuinely fails, preserve the first exact residual and **stop escalating**. Diagnose
-the cause and repair or narrow on that same case. Passing the base case licenses the next
-test; it is not a proof of the general claim. Use the `simple-case-gate` skill.
+- List every unproved input beside each **conditional theorem**.
+- State the exact range for **finite verification** and **numerical evidence**; universal claims require proof, symbolic identity, or induction.
+- Verify **necessary**, **sufficient**, and **equivalent** in both directions; exhibit the trivial ambiguity group before writing **unique** or **canonical**.
+- Avoid circularity: keep the desired conclusion out of upstream inputs.
+- Treat saved-data or string re-runs as **regression tests**, not re-proofs.
+- Record statement, assumptions, script path, non-vacuous controls, and uncovered scope rather than "the script passed".
+- Order of operations: **script passes -> `claim-audit` -> prose**. Run `doc-audit <path>` into `audits/` before relying on or sharing a finished document.
 
-## Research-claim discipline (NON-NEGOTIABLE)
+## Citations and anti-sycophancy
 
-**Every headline claim carries one of these eight statuses**, written next to it:
+- Verify every paper via `verify-citation` before writing a citation into any file; report unconfirmed references explicitly.
+- If a result shifts after user pushback or doubt, state "I am revising my earlier answer because you pushed back" and run `reality-check`.
 
-`definition` · `exact identity` · `proved theorem` · `conditional theorem` ·
-`finite verification` · `numerical evidence` · `conjecture` · `obstruction`
+## Chat math and KaTeX
 
-Never substitute "structural", "canonical", "expected", "natural", or "essentially" for a
-proof status. The coarser three-way tags in `brief.tex` (`ESTABLISHED` / `CONJECTURED` /
-`OPEN`) summarize these; the finer status stays with the claim in `workbook.tex`.
+Label display equations with `\qquad (N)` inside math or `(N)` in plain text (avoid `\tag` and
+`\tag*`, which break KaTeX). Clean Unicode symbols are fine in plain text.
 
-- A **conditional theorem** lists **all** unproved inputs at the point of use.
-- **Finite verification and numerical evidence are evidence at their stated range only.**
-  All-cases claims require a symbolic identity, induction, uniqueness argument, or checked theorem.
-- Check **necessary**, **sufficient**, and **equivalent** in symbols in both directions.
-- Before writing **unique** or **canonical**, exhibit the ambiguity group and show it is trivial.
-- **No circularity:** no node in a derivation may use the desired conclusion downstream as an input.
-- Re-running saved data or string checks is a **regression test**, not a re-proof.
-- **"The script passed" is not a verdict.** Record exact statement, assumptions, definitions,
-  script path, non-vacuous controls, and uncovered scope.
+## Workbook rules
 
-Order of operations: **script passes -> `claim-audit` -> prose.** Never prose first.
-Run `doc-audit <path>` on any finished document before relying on it in later sessions or
-sharing it; reports land in `audits/`.
-
-## Citations (NON-NEGOTIABLE)
-
-Never write a citation into any file without verifying the paper exists via `verify-citation`
-(which uses Antigravity's `scientific-literature` skills when installed, or `search_web` on
-arXiv, OpenAlex, and Semantic Scholar). If unconfirmed, say so explicitly; never invent a
-plausible alternative.
-
-## Anti-sycophancy rule (IMPORTANT)
-
-If you change your answer because the user pushed back or expressed doubt, say so explicitly:
-"I am revising my earlier answer because you pushed back." Never silently flip a formula or
-sign. Run `reality-check` whenever a result is disputed.
+- Show every calculation step in `workbook.tex` (substitutions, signs, functional-equation steps) rather than collapsing into "one finds".
+- Put `\label` on every section, theorem, proposition, equation, and figure; cite via `\ref` / `\eqref`.
+- Replace wrong content in place; keep corrections out of appended addenda so ranged reads stay accurate.
 
 ## AI-generated outputs
 
-All plots, tables, and numerical outputs produced by the agent go in `numerics/generated/`
-or `figures/generated/` until reviewed and traced to a committed script. Never include
-`generated/` content in `workbook.tex` without explicit instruction.
+Write agent-generated plots, tables, and numerical outputs to `numerics/generated/` or
+`figures/generated/` until reviewed and traced to a committed script; wait for explicit
+instruction before including `generated/` files in `workbook.tex`.
 
-## Skills and Antigravity workflows
+## User-invoked skills and commands
 
-Core research skills are provided by the `research-core` Antigravity plugin:
-- `latex-compile` -- compile `.tex` cleanly (`latexrun` or fresh `pdflatex`) and fix layout issues.
-- `sync-brief` -- propagate load-bearing changes from `workbook.tex` to `brief.tex`.
-- `verify-citation` -- verify papers before writing citations.
-- `reality-check` -- re-derive a contested claim in an isolated `research` subagent.
-- `cross-validate` -- format claims for independent verification by a second model.
-- `simple-case-gate` -- gate proposed mechanisms on the simplest admissible case.
-- `claim-audit` -- audit passing scripts before writing prose (includes isolated subagent check).
-- `doc-audit` -- hostile, evidence-bound evaluation of one document into `audits/`.
-- `round-planner` -- detect loops and specify one next task via an isolated read-only subagent.
-- `session-checkpoint` -- snapshot `AGENTS.md` and `next-session-prompts.md` before `/compact`.
-- `safe-commit` -- stage explicit files on a research branch (never `git add .` or direct `main` commits).
-- `overleaf-sync` -- optional status/pull/diff/publish for a paired `Overleaf/` clone.
-- `write-pipeline`, `check-pipeline`, `apply-pipeline` -- living Pipeline maps for large codes.
-
-Built-in Antigravity commands: use `/plan` before non-trivial multi-file edits, `/compact`
-(after `session-checkpoint`) when context grows long, and `/schedule` for recurring checks.
-
-## Writing style in workbook.tex (IMPORTANT)
-
-`workbook.tex` is the authoritative, comprehensive record. Show every step of every
-calculation: every substitution, functional-equation step, and sign. Never collapse
-multi-step manipulations into "one finds" or "a short computation gives."
-
-## Structure and cross-references in workbook.tex (IMPORTANT)
-
-- Put `\label` on every section, subsection, theorem, proposition, equation, and figure.
-- Cross-reference explicitly with `\ref` / `\eqref`.
-- Maintain a clear section hierarchy so targeted `read_file` ranges and `grep` stay cheap.
-
-## Corrections in workbook.tex (NON-NEGOTIABLE)
-
-If something in `workbook.tex` is wrong, **REPLACE IT IN PLACE**. Never append a later
-correction ("earlier I claimed X, but actually Y"). Future sessions read sections via
-targeted line ranges and can miss downstream corrections.
+Model-invoked research gates (`claim-audit`, `doc-audit`, `simple-case-gate`, `statistical-audit`,
+`verify-citation`, `reality-check`, `latex-compile`, `sync-brief`, `publication-figures`,
+`publication-schematics`, `academic-prose`, `session-checkpoint`, `check-pipeline`) load on demand.
+Invoke manual workflows by name when needed: `/manuscript-writing`, `/peer-review-rebuttal`,
+`/overleaf-sync`, `/round-planner`, `/cross-validate`, `/write-pipeline`, `/apply-pipeline`,
+`/safe-commit`, and built-ins `/plan`, `/compact`, `/schedule`.
 
 ## Numerics
 
 - Primary engine: [e.g., Python + numpy/mpmath, or Julia]
-- Environment and run command: [e.g., `python3 -m pytest` or `.venv/bin/python <script>.py`]
-- Route long-running stdout to `numerics/` logs (gitignored) and commit validated scripts.
+- Run command: [e.g., `.venv/bin/python <script>.py` or `python3 -m pytest`]
+- Route long stdout to gitignored `numerics/` logs and commit validated scripts.
 
 ## Pipeline workflow
 
-When any code grows too big to hold in context, create one short living doc under
-`Pipeline/` (`write-pipeline`) that you read *before* opening the source:
-1. Map main codes in `.agents/pipeline-map.tsv` (`code<TAB>doc`) and check coverage with the research-core pipeline-coverage helper.
-2. Audit doc + code periodically with a read-only `pipeline-auditor` subagent (`check-pipeline`).
-3. Keep code and doc aligned (`check-pipeline` when code changes; `apply-pipeline` when doc changes).
-   The `pipeline-guard` plugin hook nudges automatically on edits once a non-README `Pipeline/*.md` exists.
+When a code outgrows one context window, map it in `Pipeline/` via `/write-pipeline` and register
+it in `.agents/pipeline-map.tsv` (`code<TAB>doc`). Reconcile with `check-pipeline` after code
+edits and `/apply-pipeline` when a pipeline doc changes.
 
 ## Git
 
-- Work on dedicated `research/<topic>` or `feature/<topic>` branches; keep `main`/`master` clean.
-- Stage explicit paths only (never `git add .`); no `Co-Authored-By` trailers unless requested.
+- Work on `research/<topic>` or `feature/<topic>` branches; keep `main` clean.
+- Stage explicit file paths (no `git add .` and no `Co-Authored-By` trailers unless requested).
 - Commit author: [Author Name] <your-email@example.com>
 
 ## LaTeX gotchas
 
-- Declare section-heading math macros with `\DeclareRobustCommand` if used inside headings.
-- Macros in use: [list your custom macros]
-- Compile via `latex-compile` (`latexrun --latex-cmd=lualatex` or twice with `pdflatex`).
+- Wrap section-heading math macros with `\DeclareRobustCommand`.
+- Custom macros: [list macros]
+- Compile via `latex-compile` (`latexrun --latex-cmd=lualatex` or fresh `pdflatex`).

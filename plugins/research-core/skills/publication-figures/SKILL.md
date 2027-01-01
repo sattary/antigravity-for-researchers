@@ -1,93 +1,48 @@
 ---
 name: publication-figures
-description: Build and lint matplotlib figures against the shared publication style.
+description: Author and lint Matplotlib figures against afr-style.json using figure_style.py and check_figure_style.py. Use when plotting quantitative manuscript or brief figures.
 ---
 
 # publication-figures: journal-ready quantitative figures
 
-This skill covers quantitative Matplotlib figures from planning through
-export and visual inspection. It does not check LaTeX include provenance
-(`check-figures`) and does not author conceptual schematics
-(`publication-schematics`).
+Build, lint, render, and visually inspect quantitative Matplotlib figures using the shared publication style. Use `publication-schematics` for conceptual diagrams and `check-figures` for LaTeX include provenance.
 
-## When to invoke
+## Assets and contract
 
-- Before writing a new plotting script for a manuscript, brief, or talk.
-- When restyling an existing figure for a journal page width.
-- Before exporting PDF, PNG, or SVG files into a paper draft.
-- When a reviewer asks for larger fonts, accessible colors, or consistent
-  multi-panel labels.
-
-## Files
-
-- [references/spec.md](./references/spec.md) is the full style contract and
-  rule table.
-- [scripts/figure_style.py](./scripts/figure_style.py) provides
-  `style_context`, `new_figure`, `series_style`, `panel_tag`, and
-  `save_figure`.
-- [scripts/check_figure_style.py](./scripts/check_figure_style.py) is the
-  static AST linter.
-- [templates/panel.py](./templates/panel.py) is a valid two-panel starter.
-- [assets/afr-publication.mplstyle](./assets/afr-publication.mplstyle)
-  mirrors the shared style for editors and inspection.
-- [afr-style.json](../../assets/publication-style/afr-style.json) is the
-  canonical source of truth for all publication assets.
+- Style contract and error-code table: [references/spec.md](./references/spec.md)
+- Canonical style tokens: [afr-style.json](../../assets/publication-style/afr-style.json) (mirrored in [assets/afr-publication.mplstyle](./assets/afr-publication.mplstyle))
+- Runtime helpers: [scripts/figure_style.py](./scripts/figure_style.py) (`style_context`, `new_figure`, `series_style`, `panel_tag`, `save_figure`)
+- Static AST linter: [scripts/check_figure_style.py](./scripts/check_figure_style.py)
+- Two-panel starter: [templates/panel.py](./templates/panel.py)
 
 ## Workflow
 
-### 1. Plan the figure before coding
+### 1. Declare `FIGURE_SPEC`
 
-Write a `FIGURE_SPEC` dict at module top level. Record the figure id, width
-token (`single` or `double`), journal preset, font profile, layout, height
-in millimetres, input data path, exact claims the figure supports, and
-whether dual axes are declared. Use `dual_axes: False` unless the caption
-and text explain both axes.
+Define a top-level `FIGURE_SPEC` dict with `id`, `width` (`single` or `double`), `preset`, `profile`, `layout` (`1x1`, `2x1`, `1x2`, `2x2`, `1+2`, or `2+1`), `height_mm`, `data`, `claims`, and `dual_axes` (`False` unless both axes are explained in caption and text). Assign one claim per panel.
 
-Pick one claim per panel. Do not add panels that support no sentence in the
-draft. Choose the layout from the allowed set: `1x1`, `2x1`, `1x2`, `2x2`,
-`1+2`, `2+1`.
+### 2. Author with shared helpers
 
-### 2. Write the script with shared helpers
+Start from [templates/panel.py](./templates/panel.py). Wrap figure creation and plotting in `style_context(...)`, allocate fixed-width canvases with `new_figure(...)`, style every data series via `series_style(index)`, label panels with `panel_tag(ax, "a")`, use `viridis` (sequential) or `RdBu_r` (diverging) for colormaps, and export exclusively via `save_figure(...)`. Full banned-call and style rules live in [references/spec.md](./references/spec.md).
 
-Copy [templates/panel.py](./templates/panel.py) next to the generator or
-keep it in the figures scripts folder. Wrap creation and drawing in
-`style_context(...)` so rcParams and verified fonts stay active. Use
-`new_figure(...)` for fixed page width and constrained layout. Use
-`series_style(index)` for every data series instead of literal colors or
-line styles. Use `panel_tag(ax, "a")` for panel labels. Use `save_figure`
-for export.
-
-Do not call `plt.tight_layout`, set `bbox_inches`, mutate `rcParams`, call
-`plt.show()`, or call `fig.savefig` directly. Do not use banned colormaps
-(`jet`, `rainbow`, `hsv`, `gist_rainbow`). Use `viridis` for sequential
-data and `RdBu_r` for diverging data.
-
-### 3. Lint before rendering
-
-Run the linter from the project root:
+### 3. Static AST lint before rendering
 
 ```bash
 python3 <plugin-root>/skills/publication-figures/scripts/check_figure_style.py \
   figures/plot_fig1.py --json
 ```
 
-Fix every reported error. Keep waivers rare and local to a real exception,
-for example a declared dual axis already explained in the caption. A
-waiver comment stays visible in the report:
+Resolve every reported error (`SYNTAX`, `READ_ERROR`, and `MALFORMED_WAIVER` cannot be waived). Reserve inline waivers for justified exceptions:
 
 ```python
 # afr-style-waiver: UNDECLARED_DUAL_AXIS - right axis is rate in caption
 ```
 
-### 4. Render through the run ledger
-
-Run the plotting script through `run_logged.py` so outputs keep a seed,
-environment, and hash record:
+### 4. Render via run ledger
 
 ```bash
 python3 <experiments-root>/scripts/run_logged.py \
-  --tag figures \
-  --seed 0 \
+  --tag figures --seed 0 \
   --in numerics/generated/results.json \
   --out figures/generated/fig1.pdf \
   --out figures/generated/fig1.png \
@@ -95,34 +50,10 @@ python3 <experiments-root>/scripts/run_logged.py \
   -- python3 figures/plot_fig1.py
 ```
 
-`save_figure` writes a fixed page box with no tight bounding box. PNG files
-use 300 DPI. SVG export requires `pdftocairo` from poppler and fails loudly
-when it is missing.
+`save_figure` writes fixed page boxes (300 DPI PNG; SVG via poppler `pdftocairo`, failing loudly if absent).
 
-### 5. Visually inspect every exported file
+### 5. Inspect visually and hand off
 
-Open the exported PDF, PNG, and SVG. Check for clipped labels, overlapping
-ticks, unreadable legend entries, missing panel tags, and inconsistent
-panel heights. Confirm that fonts match the requested profile and that
-colors match the shared palette. If the figure uses sky or yellow, confirm
-they appear only as fills and never as lines or text.
-
-### 6. Hand off provenance checks
-
-After export, use `check-figures` from `research-experiments` to verify
-that the LaTeX include target exists, matches the ledger hash, and is newer
-than its inputs. Do not cite a figure in prose until `check-figures` passes
-and `claim-audit` accepts the claim the figure supports.
-
-## Waivers and rules
-
-The linter is static and never imports or executes the target script. See
-the rule table in [references/spec.md](./references/spec.md) for every
-error code. `SYNTAX`, `READ_ERROR`, and `MALFORMED_WAIVER` cannot be waived.
-
-## Related
-
-- `publication-schematics` for conceptual diagrams.
-- `check-figures` for LaTeX figure provenance and staleness.
-- `run-experiment` for logged generation runs.
-- `claim-audit` before a figure claim enters prose.
+Completion gate:
+1. Open every exported PDF, PNG, and SVG and verify zero clipped labels, overlapping ticks, colliding legends, missing panel tags, wrong font profiles, or `sky`/`yellow` used on lines/text (fills only).
+2. Run `check-figures` to verify LaTeX include targets and ledger hashes, and pass `claim-audit` before citing the figure in prose.

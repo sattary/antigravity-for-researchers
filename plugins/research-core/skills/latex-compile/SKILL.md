@@ -1,6 +1,6 @@
 ---
 name: latex-compile
-description: Compile a .tex document with latexrun (or fresh pdflatex fallback) and fix errors and layout warnings (overfull boxes, widows, alignment) without rewording prose.
+description: Compile .tex cleanly with latexrun or fresh pdflatex and fix fatal errors, undefined refs, and layout warnings without rewording prose. Use after .tex edits or before committing.
 ---
 
 # latex-compile

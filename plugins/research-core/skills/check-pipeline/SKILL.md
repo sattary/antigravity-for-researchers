@@ -1,6 +1,6 @@
 ---
 name: check-pipeline
-description: Verify a Pipeline/ markdown doc matches current source code (symbols, cell numbers, data files, copied layers) without editing code. Run after code edits or before relying on a doc.
+description: Verify Pipeline/ markdown maps against current source code without editing code. Use after code edits or before relying on a Pipeline/ doc.
 ---
 
 # check-pipeline: verify a code matches its pipeline doc

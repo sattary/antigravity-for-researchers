@@ -1,6 +1,7 @@
 ---
 name: round-planner
-description: Evaluate whether recent rounds advanced the project or looped, and select the single next task. Run after several busy rounds or before starting another long calculation.
+description: Evaluate whether recent research rounds advanced or looped and pick the single next task.
+disable-model-invocation: true
 ---
 
 # round-planner

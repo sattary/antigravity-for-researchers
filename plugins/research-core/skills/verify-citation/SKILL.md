@@ -1,6 +1,6 @@
 ---
 name: verify-citation
-description: Verify one paper deterministically by DOI, arXiv ID, or title with verify_refs.py before adding a new citation to .tex, .bib, or .md.
+description: Verify one paper by DOI, arXiv ID, or title with verify_refs.py (2-of-3 consensus + retraction check). Use before writing any new citation into .tex, .bib, or .md.
 ---
 
 # verify-citation

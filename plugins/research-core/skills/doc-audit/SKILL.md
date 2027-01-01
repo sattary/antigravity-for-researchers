@@ -1,6 +1,6 @@
 ---
 name: doc-audit
-description: Audit one project document read-only (workbook, paper, brief, strategy map, handoff, AGENTS.md) using doc_lint.sh, claim ledger, drift check, and isolated subagents; write report to audits/.
+description: Audit one project document read-only (workbook, paper, brief, strategy map, handoff, AGENTS.md) with doc_lint.sh, claim ledger, and isolated readers; write report to audits/.
 ---
 
 # doc-audit: a hostile, evidence-bound read of one document

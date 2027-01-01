@@ -1,6 +1,6 @@
 ---
 name: simple-case-gate
-description: Test a proposed mechanism, proof strategy, or ansatz on the simplest admissible nondegenerate case before scaling up; diagnose, narrow, or stop when that case fails.
+description: Gate a proposed mechanism, proof strategy, or ansatz on the simplest admissible nondegenerate case before scaling up; stop and diagnose when the base case fails.
 ---
 
 # Simple-case gate

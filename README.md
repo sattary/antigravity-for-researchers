@@ -124,34 +124,36 @@ user-facing rendering. The model-facing `systemMessage` text is unchanged.
 
 ## Choosing the right skill
 
-| Cluster | Situation | Skill | Pack |
-|---|---|---|---|
-| Verification | Gate a new ansatz or identity on the simplest case | `simple-case-gate` | `research-core` |
-| Verification | Audit what a passing script actually proved | `claim-audit` | `research-core` |
-| Verification | Audit a paper, workbook, brief, or `AGENTS.md` | `doc-audit` | `research-core` |
-| Verification | Re-derive a result that shifted after pushback | `reality-check` | `research-core` |
-| Verification | Format a claim for a second model CLI or subagent | `cross-validate` | `research-core` |
-| Verification | Check whether recent rounds made progress | `round-planner` | `research-core` |
-| Pipeline | Create or rewrite a `Pipeline/` code map | `write-pipeline` | `research-core` |
-| Pipeline | Check a `Pipeline/` doc against code (read-only) | `check-pipeline` | `research-core` |
-| Pipeline | Edit source code from a `Pipeline/` doc or audit | `apply-pipeline` | `research-core` |
-| Citations | Verify one paper before adding a citation | `verify-citation` | `research-core` |
-| Citations | Verify one paper, append BibTeX, and distill notes | `ingest-paper` | `research-lit` |
-| Citations | Audit all LaTeX citations and claims in parallel | `audit-citations` | `research-lit` |
-| Experiments | Run code and log SHA, seed, diff, and outputs | `run-experiment` | `research-experiments` |
-| Experiments | Check physical, mathematical, or convergence gates | `experiment-gate` | `research-experiments` |
-| Experiments | Check LaTeX figures for staleness or hash mismatch | `check-figures` | `research-experiments` |
-| LaTeX & Sync | Compile `.tex` and fix errors and layout warnings | `latex-compile` | `research-core` |
-| LaTeX & Sync | Sync settled results from `workbook.tex` to `brief.tex` | `sync-brief` | `research-core` |
-| LaTeX & Sync | Sync a local `Overleaf/` git clone safely | `overleaf-sync` | `research-core` |
-| Continuity | Snapshot session state before `/compact` or ending | `session-checkpoint` | `research-core` |
-| Continuity | Stage explicit files and commit on a research branch | `safe-commit` | `research-core` |
-| Publication | Draft a manuscript from verified claims | `manuscript-writing` | `research-core` |
-| Publication | Remove AI tells and polish academic prose | `academic-prose` | `research-core` |
-| Publication | Build and lint styled matplotlib figures | `publication-figures` | `research-core` |
-| Publication | Draw and lint TikZ or SVG schematics | `publication-schematics` | `research-core` |
-| Review | Write referee reports and response letters | `peer-review-rebuttal` | `research-core` |
-| Statistics | Audit design, uncertainty, and robustness | `statistical-audit` | `research-core` |
+Skills are split by invocation mode to keep always-loaded context lean: **auto** skills stay discoverable so the agent or other skills can trigger them on demand, while **manual** skills set `disable-model-invocation: true` (zero per-turn context load; invoke explicitly with `/skill-name`).
+
+| Cluster | Situation | Skill | Mode | Pack |
+|---|---|---|---|---|
+| Verification | Gate a new ansatz or identity on the simplest case | `simple-case-gate` | auto | `research-core` |
+| Verification | Audit what a passing script actually proved | `claim-audit` | auto | `research-core` |
+| Verification | Audit a paper, workbook, brief, or `AGENTS.md` | `doc-audit` | auto | `research-core` |
+| Verification | Re-derive a result that shifted after pushback | `reality-check` | auto | `research-core` |
+| Verification | Format a claim for a second model CLI or subagent | `cross-validate` | manual | `research-core` |
+| Verification | Check whether recent rounds made progress | `round-planner` | manual | `research-core` |
+| Pipeline | Create or rewrite a `Pipeline/` code map | `write-pipeline` | manual | `research-core` |
+| Pipeline | Check a `Pipeline/` doc against code (read-only) | `check-pipeline` | auto | `research-core` |
+| Pipeline | Edit source code from a `Pipeline/` doc or audit | `apply-pipeline` | manual | `research-core` |
+| Citations | Verify one paper before adding a citation | `verify-citation` | auto | `research-core` |
+| Citations | Verify one paper, append BibTeX, and distill notes | `ingest-paper` | manual | `research-lit` |
+| Citations | Audit all LaTeX citations and claims in parallel | `audit-citations` | auto | `research-lit` |
+| Experiments | Run code and log SHA, seed, diff, and outputs | `run-experiment` | auto | `research-experiments` |
+| Experiments | Check physical, mathematical, or convergence gates | `experiment-gate` | auto | `research-experiments` |
+| Experiments | Check LaTeX figures for staleness or hash mismatch | `check-figures` | auto | `research-experiments` |
+| LaTeX & Sync | Compile `.tex` and fix errors and layout warnings | `latex-compile` | auto | `research-core` |
+| LaTeX & Sync | Sync settled results from `workbook.tex` to `brief.tex` | `sync-brief` | auto | `research-core` |
+| LaTeX & Sync | Sync a local `Overleaf/` git clone safely | `overleaf-sync` | manual | `research-core` |
+| Continuity | Snapshot session state before `/compact` or ending | `session-checkpoint` | auto | `research-core` |
+| Continuity | Stage explicit files and commit on a research branch | `safe-commit` | manual | `research-core` |
+| Publication | Draft a manuscript from verified claims | `manuscript-writing` | manual | `research-core` |
+| Publication | Remove AI tells and polish academic prose | `academic-prose` | auto | `research-core` |
+| Publication | Build and lint styled matplotlib figures | `publication-figures` | auto | `research-core` |
+| Publication | Draw and lint TikZ or SVG schematics | `publication-schematics` | auto | `research-core` |
+| Review | Write referee reports and response letters | `peer-review-rebuttal` | manual | `research-core` |
+| Statistics | Audit design, uncertainty, and robustness | `statistical-audit` | auto | `research-core` |
 
 ## Recommended companion plugins and skills
 
